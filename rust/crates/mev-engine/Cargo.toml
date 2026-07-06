@@ -1,0 +1,20 @@
+[package]
+name = "mev-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The live bot engine: an alloy-native Collector/Strategy/Executor pipeline
+# (adapted from Paradigm's artemis-core, ethers→alloy), plus the concrete
+# collectors, executors, discovery, state cache, and REVM harness.
+[dependencies]
+amm-core = { workspace = true }
+
+# Engine core
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+futures = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+log = { workspace = true }

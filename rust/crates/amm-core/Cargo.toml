@@ -1,0 +1,18 @@
+[package]
+name = "amm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Pure AMM math + arbitrage-path graph algorithms. No networking, no async, no
+# RPC types — depends only on alloy value types so it stays trivially testable
+# and benchmarkable against a static pool set.
+[dependencies]
+alloy-primitives = { workspace = true }
+smallvec = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+itertools = { workspace = true }
+
+[dev-dependencies]
+# criterion benches (migrated from the old top-level benches/) land here later.
