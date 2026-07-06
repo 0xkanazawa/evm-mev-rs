@@ -95,6 +95,34 @@ contract V3ArbBotForkTest is Test {
         assertLt(IERC20(USDC).balanceOf(address(bot)), buffer);
     }
 
+    /// A single Curve hop (FRAX -> USDC) via the FRAX/USDC plain pool leaves the
+    /// bot holding USDC. `fee` packs coin indices (i=0, j=1) as (0<<8)|1 = 1.
+    function testCurveSingleHopSwap() public {
+        if (!_hasFork()) return;
+
+        address FRAX = 0x853d955aCEf822Db058eb8505911ED77F175b99e;
+        address curvePool = 0xDcEF968d416a41Cdac0ED8702fAC8128A64241A2; // FRAX/USDC
+        uint256 amountIn = 10_000e18; // 10k FRAX
+        deal(FRAX, address(bot), amountIn);
+
+        V3ArbBot.Hop[] memory hops = new V3ArbBot.Hop[](1);
+        hops[0] = V3ArbBot.Hop({
+            variant: 2, // Curve
+            router: curvePool,
+            tokenIn: FRAX,
+            tokenOut: USDC,
+            fee: 1 // (i=0 << 8) | (j=1)
+        });
+
+        vm.prank(owner);
+        bot.execute(amountIn, 0 /* LOAN_NONE */, address(0), hops);
+
+        uint256 usdcOut = IERC20(USDC).balanceOf(address(bot));
+        assertGt(usdcOut, 0, "bot should hold USDC after the Curve swap");
+        emit log_named_uint("USDC received", usdcOut);
+        assertEq(IERC20(FRAX).balanceOf(address(bot)), 0, "FRAX spent");
+    }
+
     /// Non-owner cannot call execute.
     function testOnlyOwnerExecutes() public {
         if (!_hasFork()) return;

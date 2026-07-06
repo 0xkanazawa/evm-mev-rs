@@ -18,16 +18,19 @@ pub enum DexVariant {
     UniswapV2,
     UniswapV3,
     UniswapV4,
+    /// Curve StableSwap 2-coin plain pool.
+    CurveStableSwap,
 }
 
 impl DexVariant {
     /// Integer tag used in the on-disk pool cache (kept compatible with the old
-    /// CSV: 2 = V2, 3 = V3; 4 = V4 is new).
+    /// CSV: 2 = V2, 3 = V3; 4 = V4, 5 = Curve are new).
     pub fn tag(&self) -> u8 {
         match self {
             DexVariant::UniswapV2 => 2,
             DexVariant::UniswapV3 => 3,
             DexVariant::UniswapV4 => 4,
+            DexVariant::CurveStableSwap => 5,
         }
     }
 
@@ -36,6 +39,7 @@ impl DexVariant {
             2 => Some(DexVariant::UniswapV2),
             3 => Some(DexVariant::UniswapV3),
             4 => Some(DexVariant::UniswapV4),
+            5 => Some(DexVariant::CurveStableSwap),
             _ => None,
         }
     }
@@ -91,12 +95,26 @@ pub struct V4State {
     pub tick: i32,
 }
 
+/// Curve StableSwap 2-coin plain-pool state. `amp` is the precise amplification
+/// (`A() * 100`); `precision_mul[k] = 10^(18 - decimals_k)` normalizes raw
+/// `balances` to a common 1e18 precision; `fee` is over `curve::FEE_DENOMINATOR`.
+/// Coins are held in on-chain `coins(0)`/`coins(1)` order (NOT sorted), so
+/// [`Pool::token0`]/`token1` map to coin index 0/1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CurveState {
+    pub amp: U256,
+    pub balances: [U256; 2],
+    pub precision_mul: [U256; 2],
+    pub fee: U256,
+}
+
 /// Per-variant mutable pool state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PoolState {
     V2(V2State),
     V3(V3State),
     V4(V4State),
+    Curve(CurveState),
 }
 
 /// A tradable pool: static metadata + mutable [`PoolState`].
@@ -171,6 +189,31 @@ impl Pool {
         }
     }
 
+    /// Construct a Curve 2-coin plain StableSwap pool. `coin0`/`coin1` are in
+    /// on-chain `coins(0)`/`coins(1)` order (not address-sorted).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_curve(
+        address: Address,
+        coin0: Address,
+        coin1: Address,
+        decimals0: u8,
+        decimals1: u8,
+        state: CurveState,
+    ) -> Self {
+        Pool {
+            id: PoolId::Address(address),
+            variant: DexVariant::CurveStableSwap,
+            token0: coin0,
+            token1: coin1,
+            decimals0,
+            decimals1,
+            fee: 0,
+            tick_spacing: 0,
+            hooks: Address::ZERO,
+            state: PoolState::Curve(state),
+        }
+    }
+
     /// The other token in the pair given one side.
     pub fn other_token(&self, token: Address) -> Option<Address> {
         if token == self.token0 {
@@ -219,6 +262,28 @@ impl Pool {
                 s.sqrt_price_x96 = sqrt_price_x96;
                 s.liquidity = liquidity;
                 s.tick = tick;
+                changed
+            }
+            _ => false,
+        }
+    }
+
+    /// Replace the whole Curve state (cold seed with fetched
+    /// amp/balances/fee/precision). No-op for non-Curve pools.
+    pub fn set_curve_full_state(&mut self, state: CurveState) {
+        if let PoolState::Curve(s) = &mut self.state {
+            *s = state;
+        }
+    }
+
+    /// Warm-update Curve coin balances (the only per-swap-varying field; `amp`
+    /// and `fee` change rarely and are refreshed on re-seed). Returns whether
+    /// anything changed.
+    pub fn set_curve_balances(&mut self, balances: [U256; 2]) -> bool {
+        match &mut self.state {
+            PoolState::Curve(s) => {
+                let changed = s.balances != balances;
+                s.balances = balances;
                 changed
             }
             _ => false,
@@ -282,6 +347,19 @@ impl AmmPool for Pool {
                 amount_in,
                 zero_for_one,
             ),
+            // Curve StableSwap: coins are in on-chain order, so token0 -> i=0.
+            PoolState::Curve(s) => {
+                let (i, j) = if zero_for_one { (0, 1) } else { (1, 0) };
+                crate::curve::get_dy(
+                    i,
+                    j,
+                    amount_in,
+                    &s.balances,
+                    &s.precision_mul,
+                    s.amp,
+                    s.fee,
+                )
+            }
             // Phase 5: V4 priced via REVM only for now.
             PoolState::V4(_) => None,
         }

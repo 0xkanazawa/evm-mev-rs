@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use log::{error, info};
 use tokio::task::JoinSet;
 
-use mev_engine::abi::{IUniswapV2Pair, IUniswapV3Pool};
+use mev_engine::abi::{ICurvePool, IUniswapV2Pair, IUniswapV3Pool};
 use mev_engine::builder_client::parse_builders;
 use mev_engine::collectors::{BlockCollector, LogCollector};
 use mev_engine::config::{ChainConfig, GlobalConfig};
@@ -66,10 +66,12 @@ impl ChainWorker {
             Box::new(BlockCollector::new(ws.clone())),
             Event::Block,
         )));
-        // Warm-update logs: V2 `Sync` (reserves) and V3 `Swap` (price/liq/tick).
+        // Warm-update logs: V2 `Sync` (reserves), V3 `Swap` (price/liq/tick),
+        // and Curve `TokenExchange` (triggers a balance re-fetch).
         let state_filter = Filter::new().event_signature(vec![
             IUniswapV2Pair::Sync::SIGNATURE_HASH,
             IUniswapV3Pool::Swap::SIGNATURE_HASH,
+            ICurvePool::TokenExchange::SIGNATURE_HASH,
         ]);
         engine.add_collector(Box::new(CollectorMap::new(
             Box::new(LogCollector::new(ws.clone(), state_filter)),

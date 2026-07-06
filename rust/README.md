@@ -8,7 +8,7 @@ Paradigm's Artemis.
 
 | Crate | Role |
 |-------|------|
-| `crates/amm-core` | Pure AMM math + arbitrage-path graph. V2 constant-product, **V3 concentrated-liquidity tick math** (ported to alloy 2.1), adjacency-indexed triangular path generation, ternary size optimizer. No networking — trivially testable. |
+| `crates/amm-core` | Pure AMM math + arbitrage-path graph. V2 constant-product, **V3 concentrated-liquidity tick math**, **Curve StableSwap `get_dy`** (2-coin plain pools), adjacency-indexed triangular path generation, ternary size optimizer. No networking — trivially testable. |
 | `crates/mev-engine` | The engine: `Collector`/`Strategy`/`Executor` traits + `Engine<E,A>` runtime, unified `Event`/`Action`, alloy providers/collectors, `sol!` ABIs, Multicall3 seeding, pool discovery, V3 state fetch (TickLens), the `eth_call` pre-submit sim gate, profit-aware gas bidding, and multi-builder `eth_sendBundle`. |
 | `crates/strategies/triangular-arb` | The arbitrage strategy as a pluggable `Strategy`. Add a new strategy in its own crate — no engine changes. |
 | `crates/bot` | Loads `config/chains.toml` and runs one `Engine` per chain. |
@@ -37,8 +37,9 @@ pre-submit gate against real state.
 
 ## Contracts
 
-`../contracts`: `V3ArbBot.sol` (typed mixed V2/V3 multi-hop executor + Balancer /
-UniV2 flashloan) and `V4ArbExecutor.sol` (V4 singleton scaffold).
+`../contracts`: `V3ArbBot.sol` (typed multi-hop executor mixing V2 / V3 / Curve
+hops, with a Balancer, UniV2, or UniV3-`flash()` flashloan) and
+`V4ArbExecutor.sol` (V4 singleton scaffold).
 
 ```bash
 cd ../contracts && forge build

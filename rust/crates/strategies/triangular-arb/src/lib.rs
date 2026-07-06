@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use alloy_primitives::{Address, U256};
 use amm_core::math::v2::reserves_to_price;
-use amm_core::pool::{DexVariant, PoolId, PoolState};
+use amm_core::pool::{DexVariant, Pool, PoolId, PoolState};
 use amm_core::{generate_triangular_paths, ArbPath, PoolStore};
 use anyhow::Result;
 use async_trait::async_trait;
@@ -25,7 +25,8 @@ use log::{info, warn};
 
 use mev_engine::bundler::{ArbOpportunity, Flashloan, PathParam};
 use mev_engine::config::ChainConfig;
-use mev_engine::decode::{decode_v2_sync, decode_v3_swap};
+use mev_engine::curve_fetch::{fetch_curve_balances, fetch_curve_pools};
+use mev_engine::decode::{decode_curve_exchange, decode_v2_sync, decode_v3_swap};
 use mev_engine::discovery::{load_pools, Factory};
 use mev_engine::messages::{Action, Event};
 use mev_engine::multi::get_v2_reserves;
@@ -49,6 +50,8 @@ pub struct ArbConfig {
     pub tick_lens: Address,
     /// TickLens bitmap-word radius fetched around each V3 pool at seed time.
     pub v3_word_radius: i16,
+    /// Curve StableSwap 2-coin plain-pool addresses to include as trading venues.
+    pub curve_pools: Vec<Address>,
     pub cache_path: PathBuf,
     /// Max trade size to search, in whole base tokens.
     pub max_amount_in_whole: u128,
@@ -88,6 +91,7 @@ impl ArbConfig {
             multicall: chain.multicall,
             tick_lens: chain.tick_lens_or_default(),
             v3_word_radius: chain.v3_word_radius as i16,
+            curve_pools: chain.curve_pools.clone(),
             cache_path: PathBuf::from(&chain.cache_path),
             max_amount_in_whole: chain.max_amount_in_whole as u128,
             min_profit_units: chain.min_profit_units as u128,
@@ -176,16 +180,24 @@ impl TriangularArb {
             .map(|h| {
                 let pool = self.store.pool(h.pool_idx);
                 let token_out = pool.other_token(h.token_in)?;
-                let (variant, router) = match pool.variant {
-                    DexVariant::UniswapV3 => (1u8, self.cfg.v3_router?),
-                    _ => (0u8, self.cfg.v2_router?),
+                let (variant, router, fee) = match pool.variant {
+                    DexVariant::UniswapV3 => (1u8, self.cfg.v3_router?, pool.fee),
+                    // Curve: the pool is its own "router"; pack coin indices
+                    // (i<<8)|j into `fee` for the on-chain exchange(i, j, ...).
+                    DexVariant::CurveStableSwap => {
+                        let i: u32 = if h.token_in == pool.token0 { 0 } else { 1 };
+                        let j = 1 - i;
+                        let PoolId::Address(addr) = pool.id else { return None };
+                        (2u8, addr, (i << 8) | j)
+                    }
+                    _ => (0u8, self.cfg.v2_router?, pool.fee),
                 };
                 Some(PathParam {
                     variant,
                     router,
                     token_in: h.token_in,
                     token_out,
-                    fee: pool.fee,
+                    fee,
                 })
             })
             .collect()
@@ -269,6 +281,23 @@ impl Strategy<Event, Action> for TriangularArb {
         self.store = PoolStore::from_pools(pools);
         info!("initial pool count: {}", self.store.len());
 
+        // 1b. Seed config-listed Curve pools (fully — amp/balances/fee) and add
+        //     them to the store so they participate in path generation.
+        if !self.cfg.curve_pools.is_empty() {
+            let curve = fetch_curve_pools(&self.provider, &self.cfg.curve_pools, V3_SEED_CONCURRENCY).await;
+            for cp in &curve {
+                self.store.insert(Pool::new_curve(
+                    cp.address,
+                    cp.coin0,
+                    cp.coin1,
+                    cp.decimals0,
+                    cp.decimals1,
+                    cp.state,
+                ));
+            }
+            info!("seeded {} / {} Curve pools", curve.len(), self.cfg.curve_pools.len());
+        }
+
         // 2. Generate triangular paths from the base token.
         let mut paths = generate_triangular_paths(&self.store, self.cfg.base_token);
         paths.retain(|p| !self.is_blacklisted(p));
@@ -296,7 +325,9 @@ impl Strategy<Event, Action> for TriangularArb {
             let PoolId::Address(addr) = pool.id else { continue };
             match pool.variant {
                 DexVariant::UniswapV3 => v3_addrs.push((addr, pool.tick_spacing)),
-                _ => v2_addrs.push(addr),
+                // Curve pools were already fully seeded at step 1b.
+                DexVariant::CurveStableSwap | DexVariant::UniswapV4 => {}
+                DexVariant::UniswapV2 => v2_addrs.push(addr),
             }
         }
 
@@ -351,6 +382,15 @@ impl Strategy<Event, Action> for TriangularArb {
                     if let Some(idx) = self.store.index_of(&PoolId::Address(pool)) {
                         self.store.pool_mut(idx).set_v3_state(sqrt_price, liquidity, tick);
                         self.touched.insert(idx);
+                    }
+                } else if let Some(pool) = decode_curve_exchange(&log) {
+                    // Curve balances aren't fully recoverable from the event (admin
+                    // fees), so re-fetch the two balances for the swapped pool.
+                    if let Some(idx) = self.store.index_of(&PoolId::Address(pool)) {
+                        if let Ok(balances) = fetch_curve_balances(&self.provider, pool).await {
+                            self.store.pool_mut(idx).set_curve_balances(balances);
+                            self.touched.insert(idx);
+                        }
                     }
                 }
                 vec![]

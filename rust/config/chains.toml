@@ -44,6 +44,10 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   # tick_lens = "0xbfd8137f7d1516D3ea5cA83523914859ec47F573"
   # v3_word_radius = 5
 
+  # Curve StableSwap 2-coin plain pools to include as trading venues (no factory
+  # scan — list pool addresses explicitly). Example: FRAX/USDC.
+  # curve_pools = ["0xDcEF968d416a41Cdac0ED8702fAC8128A64241A2"]
+
   [[chain.router]]
   address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap V2 router
   variant = "UniswapV2"

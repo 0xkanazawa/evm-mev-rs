@@ -6,7 +6,7 @@ use alloy::primitives::{Address, U256};
 use alloy::rpc::types::Log;
 use alloy::sol_types::SolEvent;
 
-use crate::abi::{IUniswapV2Pair, IUniswapV3Pool};
+use crate::abi::{ICurvePool, IUniswapV2Pair, IUniswapV3Pool};
 
 /// Decode a V2 `Sync(uint112,uint112)` log into `(pool, reserve0, reserve1)`.
 /// Returns `None` for non-`Sync` logs.
@@ -32,4 +32,11 @@ pub fn decode_v3_swap(log: &Log) -> Option<(Address, U256, u128, i32)> {
         d.liquidity,
         d.tick.as_i32(),
     ))
+}
+
+/// Decode a Curve `TokenExchange` log, returning the pool address that swapped
+/// (its balances must then be re-fetched). Returns `None` for other logs.
+pub fn decode_curve_exchange(log: &Log) -> Option<Address> {
+    ICurvePool::TokenExchange::decode_log(&log.inner).ok()?;
+    Some(log.inner.address)
 }

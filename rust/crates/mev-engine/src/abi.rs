@@ -132,3 +132,16 @@ sol! {
             returns (PopulatedTick[] memory populatedTicks);
     }
 }
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface ICurvePool {
+        event TokenExchange(address indexed buyer, int128 sold_id, uint256 tokens_sold, int128 bought_id, uint256 tokens_bought);
+        function coins(uint256 i) external view returns (address);
+        function balances(uint256 i) external view returns (uint256);
+        function A() external view returns (uint256);
+        function fee() external view returns (uint256);
+        function get_dy(int128 i, int128 j, uint256 dx) external view returns (uint256);
+    }
+}

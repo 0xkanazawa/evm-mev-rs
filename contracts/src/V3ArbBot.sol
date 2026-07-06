@@ -8,6 +8,7 @@ import "./interface/IWETH.sol";
 import "./interface/IUniswapV2.sol";
 import "./interface/IUniswapV3.sol";
 import "./interface/IBalancer.sol";
+import "./interface/ICurve.sol";
 
 /// Multi-hop arbitrage executor supporting mixed Uniswap V2 + V3 hops, with an
 /// optional flashloan from Balancer (fee-free), a Uniswap-V2 pair flash-swap
@@ -19,6 +20,7 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
 
     uint8 constant V2 = 0;
     uint8 constant V3 = 1;
+    uint8 constant CURVE = 2;
 
     uint8 constant LOAN_NONE = 0;
     uint8 constant LOAN_BALANCER = 1;
@@ -29,11 +31,11 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
     IWETH public immutable mainCurrency;
 
     struct Hop {
-        uint8 variant; // 0 = V2, 1 = V3
-        address router; // V2 router or V3 SwapRouter
+        uint8 variant; // 0 = V2, 1 = V3, 2 = Curve
+        address router; // V2 router / V3 SwapRouter / Curve pool address
         address tokenIn;
         address tokenOut;
-        uint24 fee; // V3 fee tier (ignored for V2)
+        uint24 fee; // V3 fee tier; for Curve: (i << 8) | j coin indices
     }
 
     receive() external payable {
@@ -150,7 +152,13 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
     function _run(uint256 amountIn, Hop[] memory hops) internal returns (uint256 amountOut) {
         amountOut = amountIn;
         for (uint256 i; i < hops.length; ) {
-            amountOut = hops[i].variant == V3 ? _swapV3(hops[i], amountOut) : _swapV2(hops[i], amountOut);
+            if (hops[i].variant == V3) {
+                amountOut = _swapV3(hops[i], amountOut);
+            } else if (hops[i].variant == CURVE) {
+                amountOut = _swapCurve(hops[i], amountOut);
+            } else {
+                amountOut = _swapV2(hops[i], amountOut);
+            }
             unchecked {
                 i++;
             }
@@ -192,5 +200,21 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
                 sqrtPriceLimitX96: 0
             })
         );
+    }
+
+    /// Curve StableSwap hop. `hop.router` is the pool; `hop.fee` packs the coin
+    /// indices as `(i << 8) | j`. Output is measured by `tokenOut` balance delta
+    /// (older pools' `exchange` doesn't return a value).
+    function _swapCurve(Hop memory hop, uint256 amountIn) internal returns (uint256) {
+        address[] memory approvals = new address[](1);
+        approvals[0] = hop.tokenIn;
+        approveRouter(hop.router, approvals, false);
+
+        int128 i = int128(uint128(hop.fee >> 8));
+        int128 j = int128(uint128(hop.fee & 0xff));
+
+        uint256 before = IERC20(hop.tokenOut).balanceOf(address(this));
+        ICurvePool(hop.router).exchange(i, j, amountIn, 0);
+        return IERC20(hop.tokenOut).balanceOf(address(this)) - before;
     }
 }

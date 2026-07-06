@@ -79,6 +79,12 @@ pub struct ChainConfig {
     /// seeding its ticks (larger = deeper book cached, more RPC per pool).
     #[serde(default = "default_v3_word_radius")]
     pub v3_word_radius: u16,
+
+    // --- Curve venue. ---
+    /// Explicit Curve StableSwap 2-coin plain-pool addresses to include (Curve
+    /// has no uniform factory event, so pools are listed rather than scanned).
+    #[serde(default)]
+    pub curve_pools: Vec<Address>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
