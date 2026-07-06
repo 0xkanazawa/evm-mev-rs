@@ -1,0 +1,224 @@
+//! Multi-chain configuration (`chains.toml`). Replaces the single-chain `.env`
+//! `constants::Env` and every address inlined in the old `strategy.rs`.
+//!
+//! Secrets (private key) stay in env; RPC URLs and any other field may reference
+//! env vars with `${VAR}` syntax, interpolated at load time.
+
+use alloy_primitives::Address;
+use amm_core::pool::DexVariant;
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use std::path::Path;
+
+use crate::multi::MULTICALL3;
+
+/// Top-level config: a list of chains to run concurrently.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GlobalConfig {
+    #[serde(rename = "chain")]
+    pub chains: Vec<ChainConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ChainConfig {
+    pub name: String,
+    pub chain_id: u64,
+    pub ws_url: String,
+    pub http_url: String,
+    pub base_token: Address,
+    pub base_decimals: u8,
+    #[serde(default = "default_multicall")]
+    pub multicall: Address,
+    /// Max trade size to search, in whole base tokens. (`u64`: toml has no u128.)
+    pub max_amount_in_whole: u64,
+    /// Minimum profit to act on, in base-token smallest units.
+    pub min_profit_units: u64,
+    #[serde(default = "default_gas_estimate")]
+    pub gas_estimate: u64,
+    pub cache_path: String,
+    #[serde(default)]
+    pub blacklist: Vec<Address>,
+    #[serde(rename = "factory")]
+    pub factories: Vec<FactoryConfig>,
+    #[serde(rename = "router", default)]
+    pub routers: Vec<RouterConfig>,
+    #[serde(default)]
+    pub submission: SubmissionConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FactoryConfig {
+    pub address: Address,
+    pub variant: DexVariant,
+    pub start_block: u64,
+    /// Native fee encoding (300 = 0.30%). Defaults to 300.
+    #[serde(default = "default_fee")]
+    pub fee: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RouterConfig {
+    pub address: Address,
+    pub variant: DexVariant,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SubmissionConfig {
+    #[serde(default)]
+    pub builders: Vec<String>,
+}
+
+fn default_multicall() -> Address {
+    MULTICALL3
+}
+fn default_fee() -> u32 {
+    300
+}
+fn default_gas_estimate() -> u64 {
+    550_000
+}
+
+impl ChainConfig {
+    /// V2 factories only (used by the current triangular-arb V2 discovery;
+    /// V3/V4 factories are consumed in Phases 4/5).
+    pub fn v2_factories(&self) -> Vec<&FactoryConfig> {
+        self.factories
+            .iter()
+            .filter(|f| matches!(f.variant, DexVariant::UniswapV2))
+            .collect()
+    }
+}
+
+impl GlobalConfig {
+    /// Load and parse `chains.toml`, interpolating `${VAR}` from the environment.
+    /// Interpolation runs over parsed string *values* only, so `${...}` in
+    /// comments is ignored.
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        let mut value: toml::Value = toml::from_str(&raw)
+            .with_context(|| format!("parsing config {}", path.display()))?;
+        interpolate_value(&mut value)?;
+        let cfg: GlobalConfig = value
+            .try_into()
+            .with_context(|| format!("deserializing config {}", path.display()))?;
+        Ok(cfg)
+    }
+}
+
+/// Recursively interpolate `${VAR}` in every string value of a parsed TOML tree.
+fn interpolate_value(v: &mut toml::Value) -> Result<()> {
+    match v {
+        toml::Value::String(s) => *s = interpolate_env(s)?,
+        toml::Value::Array(a) => {
+            for x in a {
+                interpolate_value(x)?;
+            }
+        }
+        toml::Value::Table(t) => {
+            for (_, x) in t.iter_mut() {
+                interpolate_value(x)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Replace every `${VAR}` in `s` with `std::env::var("VAR")`. Errors if a
+/// referenced variable is unset.
+pub fn interpolate_env(s: &str) -> Result<String> {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            let end = s[i + 2..]
+                .find('}')
+                .map(|e| i + 2 + e)
+                .context("unterminated ${...} in config")?;
+            let var = &s[i + 2..end];
+            let val = std::env::var(var)
+                .with_context(|| format!("config references unset env var {var}"))?;
+            out.push_str(&val);
+            i = end + 1;
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpolates_env_vars() {
+        std::env::set_var("TEST_CFG_URL", "wss://example/ws");
+        let out = interpolate_env(r#"ws_url = "${TEST_CFG_URL}""#).unwrap();
+        assert_eq!(out, r#"ws_url = "wss://example/ws""#);
+    }
+
+    #[test]
+    fn parses_two_chain_config() {
+        std::env::set_var("A_WS", "wss://a/ws");
+        std::env::set_var("A_HTTP", "https://a/http");
+        std::env::set_var("B_WS", "wss://b/ws");
+        std::env::set_var("B_HTTP", "https://b/http");
+        let toml_src = r#"
+[[chain]]
+name = "ethereum"
+chain_id = 1
+ws_url = "${A_WS}"
+http_url = "${A_HTTP}"
+base_token = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+base_decimals = 6
+max_amount_in_whole = 100000
+min_profit_units = 1000000
+cache_path = "config/.cached-pools-ethereum.csv"
+blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
+
+  [[chain.factory]]
+  address = "0xC0AEe478e3658e2610c5F7A4A2E1777cE9e4f2Ac"
+  variant = "UniswapV2"
+  start_block = 10794229
+  fee = 300
+
+  [chain.submission]
+  builders = ["https://relay.flashbots.net"]
+
+[[chain]]
+name = "base"
+chain_id = 8453
+ws_url = "${B_WS}"
+http_url = "${B_HTTP}"
+base_token = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+base_decimals = 6
+max_amount_in_whole = 50000
+min_profit_units = 500000
+cache_path = "config/.cached-pools-base.csv"
+
+  [[chain.factory]]
+  address = "0x8909Dc15e40173Ff4699343b6eB8132c65e18eC6"
+  variant = "UniswapV2"
+  start_block = 6601915
+"#;
+        let interp = interpolate_env(toml_src).unwrap();
+        let cfg: GlobalConfig = toml::from_str(&interp).unwrap();
+        assert_eq!(cfg.chains.len(), 2);
+        let eth = &cfg.chains[0];
+        assert_eq!(eth.name, "ethereum");
+        assert_eq!(eth.chain_id, 1);
+        assert_eq!(eth.ws_url, "wss://a/ws");
+        assert_eq!(eth.base_decimals, 6);
+        assert_eq!(eth.v2_factories().len(), 1);
+        assert_eq!(eth.v2_factories()[0].fee, 300);
+        assert_eq!(eth.multicall, default_multicall()); // default applied
+        assert_eq!(eth.submission.builders.len(), 1);
+        assert_eq!(eth.blacklist.len(), 1);
+        // second chain uses default gas estimate
+        assert_eq!(cfg.chains[1].gas_estimate, 550_000);
+    }
+}

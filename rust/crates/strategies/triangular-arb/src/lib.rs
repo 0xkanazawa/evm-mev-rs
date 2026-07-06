@@ -22,6 +22,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use log::{info, warn};
 
+use mev_engine::config::ChainConfig;
 use mev_engine::decode::decode_v2_sync;
 use mev_engine::discovery::load_v2_pools;
 use mev_engine::messages::{Action, BundleAction, Event};
@@ -29,16 +30,14 @@ use mev_engine::multi::get_v2_reserves;
 use mev_engine::types::Strategy;
 use mev_engine::DynProvider;
 
-/// Per-chain parameters for the triangular-arb strategy. In Phase 2 these are
-/// populated from `chains.toml`; for now the bot constructs them directly.
+/// Per-chain parameters for the triangular-arb strategy, built from a
+/// `mev_engine::config::ChainConfig`.
 #[derive(Debug, Clone)]
 pub struct ArbConfig {
     pub base_token: Address,
     pub base_decimals: u8,
-    pub factory: Address,
-    pub from_block: u64,
-    /// Native V2 fee encoding (300 for a 0.30% pool).
-    pub fee: u32,
+    /// V2 factories to discover pools from: `(address, start_block, native_fee)`.
+    pub factories: Vec<(Address, u64, u32)>,
     pub multicall: Address,
     pub cache_path: PathBuf,
     /// Max trade size to search, in whole base tokens.
@@ -48,6 +47,27 @@ pub struct ArbConfig {
     /// Assumed gas units for the arb tx (for logging / Phase 3 gas accounting).
     pub gas_estimate: u128,
     pub blacklist: Vec<Address>,
+}
+
+impl ArbConfig {
+    /// Derive the strategy config from a chain's config (V2 factories only).
+    pub fn from_chain(chain: &ChainConfig) -> Self {
+        ArbConfig {
+            base_token: chain.base_token,
+            base_decimals: chain.base_decimals,
+            factories: chain
+                .v2_factories()
+                .iter()
+                .map(|f| (f.address, f.start_block, f.fee))
+                .collect(),
+            multicall: chain.multicall,
+            cache_path: PathBuf::from(&chain.cache_path),
+            max_amount_in_whole: chain.max_amount_in_whole as u128,
+            min_profit_units: chain.min_profit_units as u128,
+            gas_estimate: chain.gas_estimate as u128,
+            blacklist: chain.blacklist.clone(),
+        }
+    }
 }
 
 pub struct TriangularArb {
@@ -131,13 +151,11 @@ impl TriangularArb {
 #[async_trait]
 impl Strategy<Event, Action> for TriangularArb {
     async fn sync_state(&mut self) -> Result<()> {
-        // 1. Discover pools (cached CSV or PairCreated scan).
+        // 1. Discover pools (cached CSV or PairCreated scan across factories).
         let pools = load_v2_pools(
             &self.provider,
             self.cfg.multicall,
-            self.cfg.factory,
-            self.cfg.from_block,
-            self.cfg.fee,
+            &self.cfg.factories,
             &self.cfg.cache_path,
         )
         .await?;

@@ -1,0 +1,40 @@
+# Multi-chain configuration. Run `bot` with CONFIG_PATH pointing here (default:
+# config/chains.toml). RPC URLs may reference environment variables with
+# dollar-brace syntax (see ws_url/http_url below), interpolated at load time.
+# The wallet PRIVATE_KEY stays in env, never in this file.
+#
+# Add a chain by appending another [[chain]] block — the bot spawns one engine
+# per chain automatically.
+
+[[chain]]
+name = "ethereum"
+chain_id = 1
+ws_url = "${WSS_URL}"
+http_url = "${HTTPS_URL}"
+base_token = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"  # USDC
+base_decimals = 6
+# multicall defaults to canonical Multicall3 if omitted.
+max_amount_in_whole = 100000   # search up to 100k USDC of size
+min_profit_units = 1000000     # act on >= 1 USDC profit (6 decimals)
+gas_estimate = 550000
+cache_path = "config/.cached-pools-ethereum.csv"
+blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
+
+  [[chain.factory]]
+  address = "0xC0AEe478e3658e2610c5F7A4A2E1777cE9e4f2Ac"  # SushiSwap V2
+  variant = "UniswapV2"
+  start_block = 10794229
+  fee = 300
+
+  [[chain.factory]]
+  address = "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f"  # Uniswap V2
+  variant = "UniswapV2"
+  start_block = 10000835
+  fee = 300
+
+  [[chain.router]]
+  address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap router
+  variant = "UniswapV2"
+
+  [chain.submission]
+  builders = ["https://relay.flashbots.net"]

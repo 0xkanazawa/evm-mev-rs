@@ -21,16 +21,17 @@ const LOG_WINDOW: u64 = 10_000;
 /// CSV cache schema version — bump to invalidate stale caches.
 const CACHE_VERSION: &str = "v2";
 
-/// Load V2 pools for a factory, using `cache_path` if present, else scanning
-/// `PairCreated` from `from_block` and seeding token decimals via multicall.
-/// `fee` is the pool's native fee encoding (300 for a 0.30% pool — see
-/// `amm_core::math::v2`).
+/// A V2 factory to scan: `(address, start_block, native_fee)`.
+pub type V2Factory = (Address, u64, u32);
+
+/// Load V2 pools across one or more factories, using `cache_path` if present,
+/// else scanning each factory's `PairCreated` history and seeding token
+/// decimals via a single multicall. `fee` is the pool's native encoding (300
+/// for a 0.30% pool — see `amm_core::math::v2`).
 pub async fn load_v2_pools(
     provider: &DynProvider,
     multicall: Address,
-    factory: Address,
-    from_block: u64,
-    fee: u32,
+    factories: &[V2Factory],
     cache_path: &Path,
 ) -> Result<Vec<Pool>> {
     if cache_path.exists() {
@@ -40,32 +41,32 @@ pub async fn load_v2_pools(
     }
 
     let latest = provider.get_block_number().await?;
-    info!(
-        "scanning PairCreated for factory {factory} from block {from_block} to {latest}",
-    );
 
-    // (pair, token0, token1) tuples from PairCreated events.
-    let mut pairs: Vec<(Address, Address, Address)> = Vec::new();
+    // (pair, token0, token1, fee) tuples across all factories.
+    let mut pairs: Vec<(Address, Address, Address, u32)> = Vec::new();
     let mut tokens: BTreeSet<Address> = BTreeSet::new();
 
-    let mut start = from_block;
-    while start <= latest {
-        let end = (start + LOG_WINDOW - 1).min(latest);
-        let filter = Filter::new()
-            .address(factory)
-            .event(IUniswapV2Factory::PairCreated::SIGNATURE)
-            .from_block(start)
-            .to_block(end);
-        let logs = provider.get_logs(&filter).await?;
-        for log in logs {
-            if let Ok(decoded) = IUniswapV2Factory::PairCreated::decode_log(&log.inner) {
-                let (t0, t1, pair) = (decoded.token0, decoded.token1, decoded.pair);
-                tokens.insert(t0);
-                tokens.insert(t1);
-                pairs.push((pair, t0, t1));
+    for &(factory, from_block, fee) in factories {
+        info!("scanning PairCreated for factory {factory} from {from_block} to {latest}");
+        let mut start = from_block;
+        while start <= latest {
+            let end = (start + LOG_WINDOW - 1).min(latest);
+            let filter = Filter::new()
+                .address(factory)
+                .event(IUniswapV2Factory::PairCreated::SIGNATURE)
+                .from_block(start)
+                .to_block(end);
+            let logs = provider.get_logs(&filter).await?;
+            for log in logs {
+                if let Ok(decoded) = IUniswapV2Factory::PairCreated::decode_log(&log.inner) {
+                    let (t0, t1, pair) = (decoded.token0, decoded.token1, decoded.pair);
+                    tokens.insert(t0);
+                    tokens.insert(t1);
+                    pairs.push((pair, t0, t1, fee));
+                }
             }
+            start = end + 1;
         }
-        start = end + 1;
     }
     info!("found {} pairs, {} unique tokens", pairs.len(), tokens.len());
 
@@ -74,7 +75,7 @@ pub async fn load_v2_pools(
 
     let pools: Vec<Pool> = pairs
         .into_iter()
-        .filter_map(|(pair, t0, t1)| {
+        .filter_map(|(pair, t0, t1, fee)| {
             let d0 = *decimals.get(&t0)?;
             let d1 = *decimals.get(&t1)?;
             Some(Pool::new_v2(pair, t0, t1, d0, d1, fee))

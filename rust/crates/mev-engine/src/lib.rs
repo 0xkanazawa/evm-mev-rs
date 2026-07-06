@@ -7,6 +7,7 @@
 
 pub mod abi;
 pub mod collectors;
+pub mod config;
 pub mod decode;
 pub mod discovery;
 pub mod engine;
