@@ -329,6 +329,19 @@ impl Pool {
         }
     }
 
+    /// Update a wrapper's conversion rate (drifts with staking rewards / yield;
+    /// refreshed periodically). Returns whether it changed.
+    pub fn set_wrapper_rate(&mut self, rate: U256) -> bool {
+        match &mut self.state {
+            PoolState::Wrapper(w) => {
+                let changed = w.rate != rate;
+                w.rate = rate;
+                changed
+            }
+            _ => false,
+        }
+    }
+
     /// Warm-update Curve coin balances (the only per-swap-varying field; `amp`
     /// and `fee` change rarely and are refreshed on re-seed). Returns whether
     /// anything changed.

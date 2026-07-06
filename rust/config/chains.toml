@@ -57,6 +57,13 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   # address = "0x83F20F44975D03b1b09e64809B757c47f942BEeA"  # sDAI <-> DAI
   # kind = "erc4626"
 
+  # Periodic maintenance. Every `refresh_blocks` (0 = off) the bot re-seeds
+  # wrapper rates (slow yield drift) and re-syncs any pool holding a rebasing
+  # token (rebases emit no Sync/Swap, so warm updates miss them). List the raw
+  # rebasing tokens — e.g. stETH — so their pools get re-fetched, not trusted.
+  # refresh_blocks = 300
+  # rebasing_tokens = ["0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84"]  # stETH
+
   [[chain.router]]
   address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap V2 router
   variant = "UniswapV2"

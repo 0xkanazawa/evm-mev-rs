@@ -89,6 +89,17 @@ pub struct ChainConfig {
     // --- Wrapper / vault conversions (wstETH, ERC-4626, …). ---
     #[serde(rename = "wrapper", default)]
     pub wrappers: Vec<WrapperConfig>,
+
+    // --- Periodic maintenance. ---
+    /// Blocks between periodic re-seeds of wrapper rates and rebasing-pool
+    /// reserves (0 = never; startup seed only).
+    #[serde(default = "default_refresh_blocks")]
+    pub refresh_blocks: u64,
+    /// Tokens that rebase (raw stETH, aTokens, …). A pool holding one is
+    /// re-synced from chain every `refresh_blocks`, since rebases change its
+    /// balance without emitting a `Sync`/`Swap`/`TokenExchange` log.
+    #[serde(default)]
+    pub rebasing_tokens: Vec<Address>,
 }
 
 /// A rate-based wrapper conversion to include as a synthetic hop.
@@ -159,6 +170,9 @@ fn default_true() -> bool {
 }
 fn default_v3_word_radius() -> u16 {
     5
+}
+fn default_refresh_blocks() -> u64 {
+    300
 }
 
 impl ChainConfig {

@@ -55,6 +55,10 @@ pub struct ArbConfig {
     pub curve_pools: Vec<Address>,
     /// Wrapper/vault conversions to include as synthetic hops: `(address, kind)`.
     pub wrappers: Vec<(Address, WrapperKind)>,
+    /// Blocks between periodic wrapper-rate + rebasing-pool re-seeds (0 = off).
+    pub refresh_blocks: u64,
+    /// Tokens that rebase; pools holding one are periodically re-synced.
+    pub rebasing_tokens: Vec<Address>,
     pub cache_path: PathBuf,
     /// Max trade size to search, in whole base tokens.
     pub max_amount_in_whole: u128,
@@ -96,6 +100,8 @@ impl ArbConfig {
             v3_word_radius: chain.v3_word_radius as i16,
             curve_pools: chain.curve_pools.clone(),
             wrappers: chain.wrapper_specs(),
+            refresh_blocks: chain.refresh_blocks,
+            rebasing_tokens: chain.rebasing_tokens.clone(),
             cache_path: PathBuf::from(&chain.cache_path),
             max_amount_in_whole: chain.max_amount_in_whole as u128,
             min_profit_units: chain.min_profit_units as u128,
@@ -120,6 +126,12 @@ pub struct TriangularArb {
     paths_by_pool: HashMap<u32, Vec<usize>>,
     /// Pool indices whose reserves changed since the last block evaluation.
     touched: HashSet<u32>,
+    /// Block of the last periodic refresh (wrapper rates + rebasing pools).
+    last_refresh: u64,
+    /// Path-participating V2 pools holding a rebasing token (re-synced on tick).
+    rebasing_v2: Vec<Address>,
+    /// Path-participating Curve pools holding a rebasing token.
+    rebasing_curve: Vec<Address>,
 }
 
 impl TriangularArb {
@@ -131,6 +143,49 @@ impl TriangularArb {
             paths: Vec::new(),
             paths_by_pool: HashMap::new(),
             touched: HashSet::new(),
+            last_refresh: 0,
+            rebasing_v2: Vec::new(),
+            rebasing_curve: Vec::new(),
+        }
+    }
+
+    /// Periodic maintenance run every `refresh_blocks`: re-seed wrapper rates
+    /// (slow drift, no event) and re-sync rebasing-pool state (rebases emit no
+    /// log). Touched pools are re-evaluated on this block.
+    async fn refresh_dynamic_state(&mut self) {
+        // Wrapper rates.
+        if !self.cfg.wrappers.is_empty() {
+            let wraps = fetch_wrappers(&self.provider, &self.cfg.wrappers, V3_SEED_CONCURRENCY).await;
+            for wp in &wraps {
+                if let Some(idx) = self.store.index_of(&PoolId::Address(wp.share)) {
+                    if self.store.pool_mut(idx).set_wrapper_rate(wp.state.rate) {
+                        self.touched.insert(idx);
+                    }
+                }
+            }
+        }
+        // Rebasing V2 reserves (one multicall).
+        if !self.rebasing_v2.is_empty() {
+            if let Ok(reserves) =
+                get_v2_reserves(&self.provider, self.cfg.multicall, &self.rebasing_v2).await
+            {
+                for (addr, (r0, r1)) in reserves {
+                    if let Some(idx) = self.store.index_of(&PoolId::Address(addr)) {
+                        self.store.pool_mut(idx).set_v2_reserves(r0, r1);
+                        self.touched.insert(idx);
+                    }
+                }
+            }
+        }
+        // Rebasing Curve balances.
+        let curve = self.rebasing_curve.clone();
+        for addr in curve {
+            if let Ok(bal) = fetch_curve_balances(&self.provider, addr).await {
+                if let Some(idx) = self.store.index_of(&PoolId::Address(addr)) {
+                    self.store.pool_mut(idx).set_curve_balances(bal);
+                    self.touched.insert(idx);
+                }
+            }
         }
     }
 
@@ -352,6 +407,34 @@ impl Strategy<Event, Action> for TriangularArb {
         self.paths = paths;
         self.paths_by_pool = paths_by_pool;
 
+        // 3b. Flag path-participating pools that hold a rebasing token — their
+        //     balances drift without a log, so they're re-synced on the refresh
+        //     tick instead of being warm-updated.
+        self.rebasing_v2.clear();
+        self.rebasing_curve.clear();
+        if !self.cfg.rebasing_tokens.is_empty() {
+            let rb: HashSet<Address> = self.cfg.rebasing_tokens.iter().copied().collect();
+            for &idx in &needed {
+                let pool = self.store.pool(idx);
+                if !(rb.contains(&pool.token0) || rb.contains(&pool.token1)) {
+                    continue;
+                }
+                let PoolId::Address(addr) = pool.id else { continue };
+                match pool.variant {
+                    DexVariant::UniswapV2 => self.rebasing_v2.push(addr),
+                    DexVariant::CurveStableSwap => self.rebasing_curve.push(addr),
+                    // V3/wrapper pools with a rebasing token aren't auto-resynced;
+                    // blacklist them via `blacklist` if needed.
+                    _ => warn!("rebasing token in non-V2/Curve pool {addr}; consider blacklisting"),
+                }
+            }
+            info!(
+                "tracking {} V2 + {} Curve rebasing pools for periodic resync",
+                self.rebasing_v2.len(),
+                self.rebasing_curve.len()
+            );
+        }
+
         // 4. Cold-seed state for the pools used by paths, split by variant:
         //    V2 reserves via one multicall; V3 slot0+liquidity+ticks concurrently.
         let mut v2_addrs: Vec<Address> = Vec::new();
@@ -431,7 +514,16 @@ impl Strategy<Event, Action> for TriangularArb {
                 }
                 vec![]
             }
-            Event::Block(block) => self.evaluate(block.number + 1),
+            Event::Block(block) => {
+                // Periodic maintenance: re-seed wrapper rates + rebasing pools.
+                if self.cfg.refresh_blocks > 0
+                    && block.number.saturating_sub(self.last_refresh) >= self.cfg.refresh_blocks
+                {
+                    self.refresh_dynamic_state().await;
+                    self.last_refresh = block.number;
+                }
+                self.evaluate(block.number + 1)
+            }
         }
     }
 }
