@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use log::{error, info};
 use tokio::task::JoinSet;
 
+use mev_engine::builder_client::parse_builders;
 use mev_engine::collectors::{BlockCollector, LogCollector};
 use mev_engine::config::{ChainConfig, GlobalConfig};
 use mev_engine::executors::{ArbExecutor, SubmitMode};
@@ -30,11 +31,21 @@ fn env(key: &str) -> Result<String> {
 struct ChainWorker {
     chain: ChainConfig,
     signer: PrivateKeySigner,
+    /// Flashbots reputation signer for authenticated builders (optional).
+    bundle_signer: Option<PrivateKeySigner>,
 }
 
 impl ChainWorker {
-    fn new(chain: ChainConfig, signer: PrivateKeySigner) -> Self {
-        Self { chain, signer }
+    fn new(
+        chain: ChainConfig,
+        signer: PrivateKeySigner,
+        bundle_signer: Option<PrivateKeySigner>,
+    ) -> Self {
+        Self {
+            chain,
+            signer,
+            bundle_signer,
+        }
     }
 
     /// Wire collectors + strategy + executors into an engine and run it. Returns
@@ -72,12 +83,13 @@ impl ChainWorker {
         let default_tip_wei = chain.default_tip_gwei as u128 * 1_000_000_000;
         engine.add_executor(Box::new(ArbExecutor::new(
             http.clone(),
-            self.signer.address(),
+            self.signer.clone(),
             mode,
             chain.bid_percentage,
             default_tip_wei,
             chain.validate_submit,
-            chain.submission.builders.clone(),
+            parse_builders(&chain.submission.builders),
+            self.bundle_signer.clone(),
         )));
 
         let mut set = engine.run().await.map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -97,6 +109,10 @@ async fn main() -> Result<()> {
 
     let private_key = env("PRIVATE_KEY")?;
     let signer: PrivateKeySigner = private_key.parse().context("bad PRIVATE_KEY")?;
+    // Optional flashbots reputation signer for authenticated builders.
+    let bundle_signer: Option<PrivateKeySigner> = std::env::var("SIGNING_KEY")
+        .ok()
+        .and_then(|k| k.parse().ok());
 
     let config_path =
         std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config/chains.toml".to_string());
@@ -106,7 +122,7 @@ async fn main() -> Result<()> {
     // One engine per chain, run concurrently.
     let mut set = JoinSet::new();
     for chain in cfg.chains {
-        let worker = ChainWorker::new(chain, signer.clone());
+        let worker = ChainWorker::new(chain, signer.clone(), bundle_signer.clone());
         set.spawn(async move {
             let name = worker.chain.name.clone();
             if let Err(e) = worker.run().await {

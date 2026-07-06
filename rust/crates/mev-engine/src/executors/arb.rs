@@ -6,14 +6,19 @@
 //! alloy-mev multi-builder bundle path (BuilderNet + beaverbuild/Titan/rsync/
 //! flashbots) with refunds, cancel/replace, and inclusion receipt tracking.
 
+use alloy::consensus::{SignableTransaction, TxEip1559, TxEnvelope};
+use alloy::eips::eip2718::Encodable2718;
 use alloy::network::TransactionBuilder;
 use alloy::providers::{DynProvider, Provider};
 use alloy::rpc::types::TransactionRequest;
-use alloy_primitives::{Address, U256};
+use alloy::signers::local::PrivateKeySigner;
+use alloy::signers::Signer;
+use alloy_primitives::{hex, Address, Bytes, TxKind, U256};
 use anyhow::Result;
 use async_trait::async_trait;
-use log::{error, info};
+use log::{error, info, warn};
 
+use crate::builder_client::{bundle_params, send_bundle, Builder};
 use crate::bundler::{build_arb_calldata, profit_aware_fees};
 use crate::messages::Action;
 use crate::sim::validate_call;
@@ -29,9 +34,11 @@ pub enum SubmitMode {
 }
 
 pub struct ArbExecutor {
-    /// Wallet-enabled provider (fills nonce + signs on send).
+    /// Wallet-enabled provider (fills nonce + signs on mempool send; reads state).
     provider: DynProvider,
-    /// Sender / bot owner address (required for the owner-gated eth_call sim).
+    /// Wallet signer (sender = bot owner); also used to sign bundle txs locally.
+    signer: PrivateKeySigner,
+    /// Cached sender address (= signer.address()).
     sender: Address,
     mode: SubmitMode,
     /// Fraction of profit headroom to bid as priority fee (0..=100).
@@ -40,30 +47,113 @@ pub struct ArbExecutor {
     default_tip_wei: u128,
     /// Run an eth_call pre-submit validation and drop reverting arbs.
     validate: bool,
-    /// Builder endpoints (for the Phase 3c bundle path).
-    builders: Vec<String>,
+    /// Builders to fan out to (bundle mode).
+    builders: Vec<Builder>,
+    /// Flashbots reputation signer for authenticated builders (flashbots/titan).
+    bundle_signer: Option<PrivateKeySigner>,
 }
 
 impl ArbExecutor {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         provider: DynProvider,
-        sender: Address,
+        signer: PrivateKeySigner,
         mode: SubmitMode,
         bid_percentage: u64,
         default_tip_wei: u128,
         validate: bool,
-        builders: Vec<String>,
+        builders: Vec<Builder>,
+        bundle_signer: Option<PrivateKeySigner>,
     ) -> Self {
+        let sender = signer.address();
         Self {
             provider,
+            signer,
             sender,
             mode,
             bid_percentage,
             default_tip_wei,
             validate,
             builders,
+            bundle_signer,
         }
+    }
+
+    /// Build an EIP-1559 arb tx, sign it locally with the wallet signer, and
+    /// return its raw 2718-encoded hex (for `eth_sendBundle`). Portable — does
+    /// not rely on node-side `eth_fillTransaction`.
+    async fn sign_raw(
+        &self,
+        calldata: Bytes,
+        opp_bot: Address,
+        gas_limit: u64,
+        max_priority: u128,
+        max_fee: u128,
+    ) -> Result<String> {
+        let chain_id = self.provider.get_chain_id().await?;
+        let nonce = self
+            .provider
+            .get_transaction_count(self.sender)
+            .pending()
+            .await?;
+        let tx = TxEip1559 {
+            chain_id,
+            nonce,
+            gas_limit,
+            max_fee_per_gas: max_fee,
+            max_priority_fee_per_gas: max_priority,
+            to: TxKind::Call(opp_bot),
+            value: U256::ZERO,
+            input: calldata,
+            access_list: Default::default(),
+        };
+        let sighash = tx.signature_hash();
+        let signature = self.signer.sign_hash(&sighash).await?;
+        let envelope: TxEnvelope = tx.into_signed(signature).into();
+        Ok(format!("0x{}", hex::encode(envelope.encoded_2718())))
+    }
+
+    /// Submit the arb as a bundle, fanned out to all configured builders, with a
+    /// replacement UUID (cancel/replace) and per-builder response tracking.
+    #[allow(clippy::too_many_arguments)]
+    async fn submit_bundle(
+        &self,
+        calldata: Bytes,
+        opp_bot: Address,
+        gas_limit: u64,
+        max_priority: u128,
+        max_fee: u128,
+        target_block: u64,
+    ) -> Result<()> {
+        let raw = self
+            .sign_raw(calldata, opp_bot, gas_limit, max_priority, max_fee)
+            .await?;
+        let replacement_uuid = format!("{:032x}", rand::random::<u128>());
+        let params = bundle_params(&[raw], target_block, Some(&replacement_uuid), &[]);
+
+        let client = reqwest::Client::new();
+        let mut sent = 0usize;
+        let mut accepted = 0usize;
+        for b in &self.builders {
+            let signer = if b.requires_auth() {
+                self.bundle_signer.as_ref()
+            } else {
+                None
+            };
+            sent += 1;
+            match send_bundle(&client, b.url(), &params, signer).await {
+                Ok(resp) if resp.get("error").is_none() => {
+                    accepted += 1;
+                    info!("builder {b}: accepted ({resp})");
+                }
+                Ok(resp) => warn!("builder {b}: rejected ({})", resp["error"]),
+                Err(e) => warn!("builder {b}: send failed: {e}"),
+            }
+        }
+        info!(
+            "bundle for block {target_block} sent to {sent} builder(s), {accepted} accepted (uuid {replacement_uuid})"
+        );
+        Ok(())
     }
 }
 
@@ -94,7 +184,7 @@ impl Executor<Action> for ArbExecutor {
         let tx = TransactionRequest::default()
             .with_from(self.sender)
             .with_to(opp.bot_address)
-            .with_input(calldata)
+            .with_input(calldata.clone())
             .with_value(U256::ZERO)
             .with_gas_limit(opp.gas_estimate)
             .with_max_priority_fee_per_gas(max_priority)
@@ -118,11 +208,21 @@ impl Executor<Action> for ArbExecutor {
                 ),
                 Err(e) => error!("mempool submission failed: {e:?}"),
             },
-            SubmitMode::Bundle => info!(
-                "arb bundle ready for block {} -> {} builder(s) [alloy-mev submission wired in Phase 3c]",
-                opp.target_block,
-                self.builders.len()
-            ),
+            SubmitMode::Bundle => {
+                if let Err(e) = self
+                    .submit_bundle(
+                        calldata,
+                        opp.bot_address,
+                        opp.gas_estimate,
+                        max_priority,
+                        max_fee,
+                        opp.target_block,
+                    )
+                    .await
+                {
+                    error!("bundle submission failed: {e:?}");
+                }
+            }
         }
         Ok(())
     }

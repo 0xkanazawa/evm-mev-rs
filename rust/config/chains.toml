@@ -36,5 +36,7 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap router
   variant = "UniswapV2"
 
+  # Named builders (flashbots/titan authenticate with SIGNING_KEY) or raw URLs.
+  # Used only when submit_mode = "bundle".
   [chain.submission]
-  builders = ["https://relay.flashbots.net"]
+  builders = ["flashbots", "beaverbuild", "rsync", "titan"]

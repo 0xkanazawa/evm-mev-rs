@@ -25,8 +25,10 @@ alloy = { workspace = true }
 alloy-primitives = { workspace = true }
 alloy-sol-types = { workspace = true }
 
-# Bundle / builder submission
-alloy-mev = { workspace = true }
+# Bundle / builder submission (direct eth_sendBundle over reqwest)
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
 
 # State cache, discovery cache, misc
 dashmap = { workspace = true }

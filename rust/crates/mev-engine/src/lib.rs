@@ -6,6 +6,7 @@
 //! live in their own crates and depend only on [`types`].
 
 pub mod abi;
+pub mod builder_client;
 pub mod bundler;
 pub mod collectors;
 pub mod config;

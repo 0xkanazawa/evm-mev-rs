@@ -26,8 +26,10 @@ alloy = { version = "2.1", features = [
 alloy-primitives = { version = "1.6", features = ["serde"] }
 alloy-sol-types = "1.6"
 
-# MEV bundle / builder submission (replaces ethers-flashbots)
-alloy-mev = "1.0"
+# NOTE: alloy-mev 1.0 pins alloy 1.0.x and is incompatible with alloy 2.1, so
+# bundle submission is implemented directly against eth_sendBundle over reqwest
+# (the flashbots-signature protocol) instead.
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
 # Local execution simulation for the hot path + pre-submit validation
 revm = "41"
@@ -63,6 +65,7 @@ indicatif = "0.17"
 rand = "0.8"
 itertools = "0.12"
 dotenvy = "0.15"
+url = "2"
 
 # Intra-workspace crates
 amm-core = { path = "crates/amm-core" }
