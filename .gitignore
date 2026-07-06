@@ -27,5 +27,7 @@ __pycache__/
 node_modules/
 package-lock.json
 
-# Cache files
+# Cache files (per-chain pool CSVs + incremental-scan high-water sidecars)
 .cached-pools.csv
+.cached-pools-*.csv
+.cached-pools-*.scan
