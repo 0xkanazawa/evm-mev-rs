@@ -20,3 +20,7 @@ pub mod utils;
 pub use engine::Engine;
 pub use messages::{Action, BundleAction, Event, NewBlock};
 pub use types::{Collector, CollectorMap, CollectorStream, Executor, ExecutorMap, Strategy};
+
+/// Re-exported so strategy crates can name the provider type without a direct
+/// alloy dependency.
+pub use alloy::providers::DynProvider;

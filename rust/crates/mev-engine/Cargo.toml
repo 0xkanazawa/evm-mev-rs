@@ -18,6 +18,7 @@ futures = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+fern = { workspace = true }
 
 # EVM stack: providers, ws/http transports, rpc types, signer, sol! macro
 alloy = { workspace = true }

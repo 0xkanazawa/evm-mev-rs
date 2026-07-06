@@ -4,5 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The runnable bot: builds an Engine per chain and wires collectors, the
+# triangular-arb strategy, and executors. Phase 2 drives this from chains.toml.
 [dependencies]
 amm-core = { workspace = true }
+mev-engine = { workspace = true }
+triangular-arb = { workspace = true }
+
+alloy = { workspace = true }
+alloy-primitives = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+dotenvy = { workspace = true }

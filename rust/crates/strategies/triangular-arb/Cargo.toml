@@ -4,5 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The ported DEX triangular-arbitrage bot, as a pluggable engine Strategy.
+# Depends only on amm-core (math/paths) + mev-engine (traits/events/plumbing) —
+# adding it to a bot is one `engine.add_strategy(..)` line.
 [dependencies]
 amm-core = { workspace = true }
+mev-engine = { workspace = true }
+
+alloy-primitives = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }

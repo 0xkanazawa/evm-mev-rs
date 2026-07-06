@@ -62,9 +62,12 @@ chrono = "0.4"
 indicatif = "0.17"
 rand = "0.8"
 itertools = "0.12"
+dotenvy = "0.15"
 
-# amm-core lives inside this workspace
+# Intra-workspace crates
 amm-core = { path = "crates/amm-core" }
+mev-engine = { path = "crates/mev-engine" }
+triangular-arb = { path = "crates/strategies/triangular-arb" }
 
 [profile.release]
 opt-level = 3
