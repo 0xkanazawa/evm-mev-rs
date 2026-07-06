@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use mev_engine::collectors::{BlockCollector, LogCollector};
 use mev_engine::config::{ChainConfig, GlobalConfig};
-use mev_engine::executors::{BundleExecutor, MempoolExecutor};
+use mev_engine::executors::{ArbExecutor, SubmitMode};
 use mev_engine::messages::Event;
 use mev_engine::provider::{signer_http_provider, ws_provider};
 use mev_engine::types::CollectorMap;
@@ -63,9 +63,20 @@ impl ChainWorker {
         let arb_cfg = ArbConfig::from_chain(chain);
         engine.add_strategy(Box::new(TriangularArb::new(http.clone(), arb_cfg)));
 
-        // Executors.
-        engine.add_executor(Box::new(MempoolExecutor::new(http.clone())));
-        engine.add_executor(Box::new(BundleExecutor::new(chain.submission.builders.clone())));
+        // Executor: build/sign/submit sized opportunities with profit-aware
+        // gas bidding.
+        let mode = match chain.submit_mode.as_str() {
+            "bundle" => SubmitMode::Bundle,
+            _ => SubmitMode::Mempool,
+        };
+        let default_tip_wei = chain.default_tip_gwei as u128 * 1_000_000_000;
+        engine.add_executor(Box::new(ArbExecutor::new(
+            http.clone(),
+            mode,
+            chain.bid_percentage,
+            default_tip_wei,
+            chain.submission.builders.clone(),
+        )));
 
         let mut set = engine.run().await.map_err(|e| anyhow::anyhow!("{e}"))?;
         while let Some(res) = set.join_next().await {

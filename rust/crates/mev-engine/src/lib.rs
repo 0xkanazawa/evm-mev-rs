@@ -6,6 +6,7 @@
 //! live in their own crates and depend only on [`types`].
 
 pub mod abi;
+pub mod bundler;
 pub mod collectors;
 pub mod config;
 pub mod decode;
@@ -18,8 +19,9 @@ pub mod provider;
 pub mod types;
 pub mod utils;
 
+pub use bundler::{ArbOpportunity, Flashloan, PathParam};
 pub use engine::Engine;
-pub use messages::{Action, BundleAction, Event, NewBlock};
+pub use messages::{Action, Event, NewBlock};
 pub use types::{Collector, CollectorMap, CollectorStream, Executor, ExecutorMap, Strategy};
 
 /// Re-exported so strategy crates can name the provider type without a direct

@@ -44,6 +44,29 @@ pub struct ChainConfig {
     pub routers: Vec<RouterConfig>,
     #[serde(default)]
     pub submission: SubmissionConfig,
+
+    // --- Execution (Phase 3). When bot_address is unset the strategy runs in
+    //     detection-only mode (logs opportunities, submits nothing). ---
+    #[serde(default)]
+    pub bot_address: Option<Address>,
+    /// WETH (or chain wrapped-native) address, for converting profit to wei.
+    #[serde(default)]
+    pub weth: Option<Address>,
+    /// Percent of profit headroom bid as priority fee (0..=100).
+    #[serde(default = "default_bid_pct")]
+    pub bid_percentage: u64,
+    /// Priority fee (gwei) used when profit can't be priced in wei.
+    #[serde(default = "default_tip_gwei")]
+    pub default_tip_gwei: u64,
+    /// "mempool" | "bundle".
+    #[serde(default = "default_submit_mode")]
+    pub submit_mode: String,
+    /// "none" | "balancer" | "univ2".
+    #[serde(default = "default_flashloan_source")]
+    pub flashloan_source: String,
+    /// Balancer vault / UniV2 pair to borrow from.
+    #[serde(default)]
+    pub flashloan_pool: Option<Address>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,6 +100,18 @@ fn default_fee() -> u32 {
 fn default_gas_estimate() -> u64 {
     550_000
 }
+fn default_bid_pct() -> u64 {
+    90
+}
+fn default_tip_gwei() -> u64 {
+    1
+}
+fn default_submit_mode() -> String {
+    "mempool".to_string()
+}
+fn default_flashloan_source() -> String {
+    "none".to_string()
+}
 
 impl ChainConfig {
     /// V2 factories only (used by the current triangular-arb V2 discovery;
@@ -86,6 +121,14 @@ impl ChainConfig {
             .iter()
             .filter(|f| matches!(f.variant, DexVariant::UniswapV2))
             .collect()
+    }
+
+    /// First configured V2 router (used for every hop of a V2 arb path).
+    pub fn v2_router(&self) -> Option<Address> {
+        self.routers
+            .iter()
+            .find(|r| matches!(r.variant, DexVariant::UniswapV2))
+            .map(|r| r.address)
     }
 }
 

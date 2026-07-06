@@ -16,16 +16,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use alloy_primitives::{Address, U256};
-use amm_core::pool::PoolId;
+use amm_core::math::v2::reserves_to_price;
+use amm_core::pool::{PoolId, PoolState};
 use amm_core::{generate_triangular_paths, ArbPath, PoolStore};
 use anyhow::Result;
 use async_trait::async_trait;
 use log::{info, warn};
 
+use mev_engine::bundler::{ArbOpportunity, Flashloan, PathParam};
 use mev_engine::config::ChainConfig;
 use mev_engine::decode::decode_v2_sync;
 use mev_engine::discovery::load_v2_pools;
-use mev_engine::messages::{Action, BundleAction, Event};
+use mev_engine::messages::{Action, Event};
 use mev_engine::multi::get_v2_reserves;
 use mev_engine::types::Strategy;
 use mev_engine::DynProvider;
@@ -44,14 +46,30 @@ pub struct ArbConfig {
     pub max_amount_in_whole: u128,
     /// Minimum profit to act on, in base-token smallest units.
     pub min_profit_units: u128,
-    /// Assumed gas units for the arb tx (for logging / Phase 3 gas accounting).
-    pub gas_estimate: u128,
+    /// Assumed gas units for the arb tx.
+    pub gas_estimate: u64,
     pub blacklist: Vec<Address>,
+
+    // --- Execution (Phase 3). ---
+    /// Deployed V2ArbBot address; `None` => detection-only mode.
+    pub bot_address: Option<Address>,
+    /// V2 router used for every hop; `None` => detection-only mode.
+    pub router: Option<Address>,
+    /// WETH address for profit→wei conversion (profit-aware bidding).
+    pub weth: Option<Address>,
+    pub flashloan: Flashloan,
+    /// Balancer vault / UniV2 pair to borrow from (zero if flashloan == None).
+    pub loan_from: Address,
 }
 
 impl ArbConfig {
     /// Derive the strategy config from a chain's config (V2 factories only).
     pub fn from_chain(chain: &ChainConfig) -> Self {
+        let flashloan = match chain.flashloan_source.as_str() {
+            "balancer" => Flashloan::Balancer,
+            "univ2" => Flashloan::UniswapV2,
+            _ => Flashloan::None,
+        };
         ArbConfig {
             base_token: chain.base_token,
             base_decimals: chain.base_decimals,
@@ -64,8 +82,13 @@ impl ArbConfig {
             cache_path: PathBuf::from(&chain.cache_path),
             max_amount_in_whole: chain.max_amount_in_whole as u128,
             min_profit_units: chain.min_profit_units as u128,
-            gas_estimate: chain.gas_estimate as u128,
+            gas_estimate: chain.gas_estimate,
             blacklist: chain.blacklist.clone(),
+            bot_address: chain.bot_address,
+            router: chain.v2_router(),
+            weth: chain.weth,
+            flashloan,
+            loan_from: chain.flashloan_pool.unwrap_or(Address::ZERO),
         }
     }
 }
@@ -101,6 +124,56 @@ impl TriangularArb {
         })
     }
 
+    /// Convert a profit in base-token smallest units to wei, using an in-store
+    /// base/WETH V2 pool for pricing. Returns 0 when it can't be priced (the
+    /// executor then falls back to a flat priority-fee tip).
+    fn profit_to_wei(&self, profit_units: u128) -> u128 {
+        let weth = match self.cfg.weth {
+            Some(w) => w,
+            None => return 0,
+        };
+        for &idx in self.store.pools_with_token(self.cfg.base_token) {
+            let pool = self.store.pool(idx);
+            if !pool.has_token(weth) {
+                continue;
+            }
+            if let PoolState::V2(s) = &pool.state {
+                let base_is_token0 = pool.token0 == self.cfg.base_token;
+                let weth_per_base = reserves_to_price(
+                    s.reserve0,
+                    s.reserve1,
+                    pool.decimals0,
+                    pool.decimals1,
+                    base_is_token0,
+                );
+                if weth_per_base <= 0.0 {
+                    return 0;
+                }
+                let profit_base_whole =
+                    profit_units as f64 / 10f64.powi(self.cfg.base_decimals as i32);
+                let profit_wei = profit_base_whole * weth_per_base * 1e18;
+                return if profit_wei > 0.0 { profit_wei as u128 } else { 0 };
+            }
+        }
+        0
+    }
+
+    /// Build the on-chain hop params for a path (every hop uses the V2 router).
+    fn path_params(&self, path: &ArbPath, router: Address) -> Vec<PathParam> {
+        path.hops
+            .iter()
+            .map(|h| {
+                let pool = self.store.pool(h.pool_idx);
+                let token_out = pool.other_token(h.token_in).unwrap_or(Address::ZERO);
+                PathParam {
+                    router,
+                    token_in: h.token_in,
+                    token_out,
+                }
+            })
+            .collect()
+    }
+
     /// Evaluate every path touched since the last block; return the single most
     /// profitable opportunity as an action (or nothing).
     fn evaluate(&mut self, next_block: u64) -> Vec<Action> {
@@ -131,19 +204,35 @@ impl TriangularArb {
             }
         }
 
-        match best {
-            Some((profit, pi, amount_in)) => {
-                let gas_cost = self.cfg.gas_estimate; // wei/gas accounting refined in Phase 3
-                info!(
-                    "arb opportunity: path #{pi} amount_in={amount_in} profit={profit} base-units (gas~{gas_cost}u)",
-                );
-                vec![Action::SubmitBundle(BundleAction {
-                    signed_txs: vec![], // calldata + signing wired in Phase 3
+        let (profit, pi, amount_in) = match best {
+            Some(b) => b,
+            None => return vec![],
+        };
+        let est_profit_wei = self.profit_to_wei(profit as u128);
+        info!(
+            "arb opportunity: path #{pi} amount_in={amount_in} profit={profit} base-units (~{est_profit_wei} wei)",
+        );
+
+        // Emit an executable action only if we have a deployed bot + router;
+        // otherwise stay in detection-only mode.
+        match (self.cfg.bot_address, self.cfg.router) {
+            (Some(bot_address), Some(router)) => {
+                let path = &self.paths[pi];
+                vec![Action::Arb(Box::new(ArbOpportunity {
+                    bot_address,
+                    amount_in,
+                    flashloan: self.cfg.flashloan,
+                    loan_from: self.cfg.loan_from,
+                    path: self.path_params(path, router),
+                    est_profit_wei,
                     target_block: next_block,
-                    est_profit_wei: profit as u128,
-                })]
+                    gas_estimate: self.cfg.gas_estimate,
+                }))]
             }
-            None => vec![],
+            _ => {
+                info!("detection-only (no bot_address/router configured); not submitting");
+                vec![]
+            }
         }
     }
 }
