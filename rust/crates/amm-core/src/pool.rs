@@ -7,8 +7,10 @@
 
 use alloy_primitives::{Address, B256, U256};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::math;
+use crate::v3;
 
 /// Which AMM family a pool belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -69,13 +71,15 @@ pub struct V2State {
     pub reserve1: U256,
 }
 
-/// Uniswap V3 concentrated-liquidity slot state. Tick data is loaded lazily by
-/// the engine; full offline tick-crossing math lands in Phase 4 (see [`math::v3`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Uniswap V3 concentrated-liquidity state, including the resident tick map
+/// (`tick -> liquidityNet`) needed for offline tick-crossing simulation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct V3State {
     pub sqrt_price_x96: U256,
     pub liquidity: u128,
     pub tick: i32,
+    /// Initialized ticks -> liquidityNet, seeded by the engine.
+    pub ticks: BTreeMap<i32, i128>,
 }
 
 /// Uniswap V4 singleton state. Scaffold only — pricing is delegated to REVM
@@ -88,7 +92,7 @@ pub struct V4State {
 }
 
 /// Per-variant mutable pool state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PoolState {
     V2(V2State),
     V3(V3State),
@@ -138,6 +142,32 @@ impl Pool {
             tick_spacing: 0,
             hooks: Address::ZERO,
             state: PoolState::V2(V2State::default()),
+        }
+    }
+
+    /// Construct a V3 pool. `fee` is the fee tier in pips (500/3000/10000).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_v3(
+        address: Address,
+        token0: Address,
+        token1: Address,
+        decimals0: u8,
+        decimals1: u8,
+        fee: u32,
+        tick_spacing: i32,
+        state: V3State,
+    ) -> Self {
+        Pool {
+            id: PoolId::Address(address),
+            variant: DexVariant::UniswapV3,
+            token0,
+            token1,
+            decimals0,
+            decimals1,
+            fee,
+            tick_spacing,
+            hooks: Address::ZERO,
+            state: PoolState::V3(state),
         }
     }
 
@@ -216,8 +246,17 @@ impl AmmPool for Pool {
                 };
                 math::v2::get_amount_out(amount_in, reserve_in, reserve_out, U256::from(self.fee))
             }
-            // Phase 4: concentrated-liquidity tick-crossing swap.
-            PoolState::V3(_) => math::v3::get_amount_out(self, amount_in, zero_for_one),
+            // Concentrated-liquidity tick-crossing swap. `fee` for V3 is the
+            // fee tier in pips (500/3000/10000); ticks are resident in state.
+            PoolState::V3(s) => v3::get_amount_out(
+                s.sqrt_price_x96,
+                s.liquidity,
+                s.tick,
+                self.fee,
+                &s.ticks,
+                amount_in,
+                zero_for_one,
+            ),
             // Phase 5: V4 priced via REVM only for now.
             PoolState::V4(_) => None,
         }

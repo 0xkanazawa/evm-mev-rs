@@ -11,6 +11,7 @@ pub mod optimize;
 pub mod path;
 pub mod pool;
 pub mod store;
+pub mod v3;
 
 pub use graph::generate_triangular_paths;
 pub use path::{ArbPath, Hop};

@@ -62,19 +62,5 @@ pub mod v2 {
     }
 }
 
-pub mod v3 {
-    //! Uniswap V3 concentrated-liquidity math.
-    //!
-    //! SCAFFOLD (Phase 4): the full tick-crossing swap loop (sqrtPriceX96,
-    //! liquidity, tick bitmap) will be implemented here, reusing `amms` tick
-    //! math. Until then V3 pools return `None` from offline quoting and are
-    //! priced by the engine's REVM oracle.
-
-    use crate::pool::Pool;
-    use alloy_primitives::U256;
-
-    #[inline]
-    pub fn get_amount_out(_pool: &Pool, _amount_in: U256, _zero_for_one: bool) -> Option<U256> {
-        None
-    }
-}
+// V3 concentrated-liquidity math lives in the `crate::v3` module (a larger port
+// of TickMath / SqrtPriceMath / SwapMath).

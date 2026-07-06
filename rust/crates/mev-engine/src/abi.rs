@@ -64,3 +64,57 @@ sol! {
         function approveRouter(address router, address[] memory tokens, bool force) external;
     }
 }
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface IUniswapV3Factory {
+        event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool);
+    }
+}
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface IUniswapV3Pool {
+        function slot0() external view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked);
+        function liquidity() external view returns (uint128);
+        function fee() external view returns (uint24);
+        function tickSpacing() external view returns (int24);
+        function token0() external view returns (address);
+        function token1() external view returns (address);
+    }
+}
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface IQuoterV2 {
+        struct QuoteExactInputSingleParams {
+            address tokenIn;
+            address tokenOut;
+            uint256 amountIn;
+            uint24 fee;
+            uint160 sqrtPriceLimitX96;
+        }
+        function quoteExactInputSingle(QuoteExactInputSingleParams memory params)
+            external
+            returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate);
+    }
+}
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface ITickLens {
+        struct PopulatedTick {
+            int24 tick;
+            int128 liquidityNet;
+            uint128 liquidityGross;
+        }
+        function getPopulatedTicksInWord(address pool, int16 tickBitmapIndex)
+            external
+            view
+            returns (PopulatedTick[] memory populatedTicks);
+    }
+}
