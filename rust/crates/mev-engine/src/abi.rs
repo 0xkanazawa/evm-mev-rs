@@ -145,3 +145,23 @@ sol! {
         function get_dy(int128 i, int128 j, uint256 dx) external view returns (uint256);
     }
 }
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface IWstETH {
+        function stETH() external view returns (address);
+        function stEthPerToken() external view returns (uint256);
+        function decimals() external view returns (uint8);
+    }
+}
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
+    interface IERC4626 {
+        function asset() external view returns (address);
+        function decimals() external view returns (uint8);
+        function convertToAssets(uint256 shares) external view returns (uint256);
+    }
+}

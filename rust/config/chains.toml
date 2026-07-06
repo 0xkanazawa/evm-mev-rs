@@ -48,6 +48,15 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   # scan — list pool addresses explicitly). Example: FRAX/USDC.
   # curve_pools = ["0xDcEF968d416a41Cdac0ED8702fAC8128A64241A2"]
 
+  # Rate-based wrapper/vault conversions as synthetic hops (share <-> asset via a
+  # wrap/unwrap call, near-zero fee). kind = "wsteth" | "erc4626".
+  # [[chain.wrapper]]
+  # address = "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0"  # wstETH <-> stETH
+  # kind = "wsteth"
+  # [[chain.wrapper]]
+  # address = "0x83F20F44975D03b1b09e64809B757c47f942BEeA"  # sDAI <-> DAI
+  # kind = "erc4626"
+
   [[chain.router]]
   address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap V2 router
   variant = "UniswapV2"

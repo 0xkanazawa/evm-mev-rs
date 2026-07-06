@@ -116,7 +116,7 @@ pub async fn load_pools(
                     .await?;
             }
             // V4 is a scaffold; Curve pools are config-listed, not factory-scanned.
-            DexVariant::UniswapV4 | DexVariant::CurveStableSwap => {
+            DexVariant::UniswapV4 | DexVariant::CurveStableSwap | DexVariant::Wrapper => {
                 info!("no factory scan for {:?}; skipping {}", factory.variant, factory.address);
                 continue; // don't advance the high-water mark for an unscanned variant
             }
@@ -158,7 +158,7 @@ pub async fn load_pools(
                 ));
                 v3 += 1;
             }
-            DexVariant::UniswapV4 | DexVariant::CurveStableSwap => {}
+            DexVariant::UniswapV4 | DexVariant::CurveStableSwap | DexVariant::Wrapper => {}
         }
     }
     info!("added {v2} V2 + {v3} V3 pools; {} total", pools.len());
@@ -378,7 +378,7 @@ fn read_cache(path: &Path) -> Result<Vec<Pool>> {
                 V3State::default(),
             ),
             // V4 (scaffold) and Curve (config-listed, seeded fresh) are not cached.
-            DexVariant::UniswapV4 | DexVariant::CurveStableSwap => continue,
+            DexVariant::UniswapV4 | DexVariant::CurveStableSwap | DexVariant::Wrapper => continue,
         };
         pools.push(pool);
     }

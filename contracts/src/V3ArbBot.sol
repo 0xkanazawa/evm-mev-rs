@@ -9,6 +9,7 @@ import "./interface/IUniswapV2.sol";
 import "./interface/IUniswapV3.sol";
 import "./interface/IBalancer.sol";
 import "./interface/ICurve.sol";
+import "./interface/IWrapper.sol";
 
 /// Multi-hop arbitrage executor supporting mixed Uniswap V2 + V3 hops, with an
 /// optional flashloan from Balancer (fee-free), a Uniswap-V2 pair flash-swap
@@ -21,6 +22,11 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
     uint8 constant V2 = 0;
     uint8 constant V3 = 1;
     uint8 constant CURVE = 2;
+    uint8 constant WRAP = 3;
+
+    // Wrapper kinds packed into Hop.fee as (kind << 1) | dir.
+    uint8 constant WRAP_WSTETH = 0;
+    uint8 constant WRAP_ERC4626 = 1;
 
     uint8 constant LOAN_NONE = 0;
     uint8 constant LOAN_BALANCER = 1;
@@ -31,11 +37,11 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
     IWETH public immutable mainCurrency;
 
     struct Hop {
-        uint8 variant; // 0 = V2, 1 = V3, 2 = Curve
-        address router; // V2 router / V3 SwapRouter / Curve pool address
+        uint8 variant; // 0 = V2, 1 = V3, 2 = Curve, 3 = Wrapper
+        address router; // V2 router / V3 SwapRouter / Curve pool / wrapper addr
         address tokenIn;
         address tokenOut;
-        uint24 fee; // V3 fee tier; for Curve: (i << 8) | j coin indices
+        uint24 fee; // V3 fee tier; Curve: (i<<8)|j; Wrapper: (kind<<1)|dir
     }
 
     receive() external payable {
@@ -156,6 +162,8 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
                 amountOut = _swapV3(hops[i], amountOut);
             } else if (hops[i].variant == CURVE) {
                 amountOut = _swapCurve(hops[i], amountOut);
+            } else if (hops[i].variant == WRAP) {
+                amountOut = _swapWrapper(hops[i], amountOut);
             } else {
                 amountOut = _swapV2(hops[i], amountOut);
             }
@@ -215,6 +223,35 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallb
 
         uint256 before = IERC20(hop.tokenOut).balanceOf(address(this));
         ICurvePool(hop.router).exchange(i, j, amountIn, 0);
+        return IERC20(hop.tokenOut).balanceOf(address(this)) - before;
+    }
+
+    /// Wrapper/vault hop. `hop.router` is the wrapper/vault; `hop.fee` packs
+    /// `(kind << 1) | dir`, where dir=1 means `tokenIn` is the share (unwrap /
+    /// redeem) and dir=0 means it is the asset (wrap / deposit). Output is
+    /// measured by `tokenOut` balance delta.
+    function _swapWrapper(Hop memory hop, uint256 amountIn) internal returns (uint256) {
+        address[] memory approvals = new address[](1);
+        approvals[0] = hop.tokenIn;
+        approveRouter(hop.router, approvals, false);
+
+        uint8 kind = uint8(hop.fee >> 1);
+        uint8 dir = uint8(hop.fee & 1);
+
+        uint256 before = IERC20(hop.tokenOut).balanceOf(address(this));
+        if (kind == WRAP_WSTETH) {
+            if (dir == 1) {
+                IWstETHWrap(hop.router).unwrap(amountIn);
+            } else {
+                IWstETHWrap(hop.router).wrap(amountIn);
+            }
+        } else {
+            if (dir == 1) {
+                IERC4626Vault(hop.router).redeem(amountIn, address(this), address(this));
+            } else {
+                IERC4626Vault(hop.router).deposit(amountIn, address(this));
+            }
+        }
         return IERC20(hop.tokenOut).balanceOf(address(this)) - before;
     }
 }

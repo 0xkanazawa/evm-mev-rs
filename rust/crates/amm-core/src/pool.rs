@@ -20,17 +20,21 @@ pub enum DexVariant {
     UniswapV4,
     /// Curve StableSwap 2-coin plain pool.
     CurveStableSwap,
+    /// Rate-based wrapper/vault conversion (wstETH, ERC-4626, …) — not an AMM;
+    /// converts share<->asset at a deterministic rate via a wrap/unwrap call.
+    Wrapper,
 }
 
 impl DexVariant {
     /// Integer tag used in the on-disk pool cache (kept compatible with the old
-    /// CSV: 2 = V2, 3 = V3; 4 = V4, 5 = Curve are new).
+    /// CSV: 2 = V2, 3 = V3; 4 = V4, 5 = Curve, 6 = Wrapper are new).
     pub fn tag(&self) -> u8 {
         match self {
             DexVariant::UniswapV2 => 2,
             DexVariant::UniswapV3 => 3,
             DexVariant::UniswapV4 => 4,
             DexVariant::CurveStableSwap => 5,
+            DexVariant::Wrapper => 6,
         }
     }
 
@@ -40,9 +44,21 @@ impl DexVariant {
             3 => Some(DexVariant::UniswapV3),
             4 => Some(DexVariant::UniswapV4),
             5 => Some(DexVariant::CurveStableSwap),
+            6 => Some(DexVariant::Wrapper),
             _ => None,
         }
     }
+}
+
+/// Which wrapper/vault conversion a [`WrapperState`] represents. Determines the
+/// on-chain call used to execute the hop (pricing is the same linear rate).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapperKind {
+    /// Lido wstETH <-> stETH (`wrap`/`unwrap`, rate = `stEthPerToken`).
+    WstEth,
+    /// ERC-4626 vault share <-> asset (`deposit`/`redeem`, rate =
+    /// `convertToAssets`).
+    Erc4626,
 }
 
 /// A pool's on-chain identity. V2/V3 pools are addressable contracts; a V4 pool
@@ -108,6 +124,18 @@ pub struct CurveState {
     pub fee: U256,
 }
 
+/// Rate-based wrapper conversion state. Models a linear `share <-> asset`
+/// conversion: `assets = shares * rate / one_share`, where `one_share =
+/// 10^share_decimals` and `rate = assets-per-one-whole-share` (in asset units).
+/// [`Pool::token0`] is the share, `token1` the asset. The rate drifts slowly
+/// (staking rewards / yield) and is re-seeded from chain, not per-swap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrapperState {
+    pub kind: WrapperKind,
+    pub one_share: U256,
+    pub rate: U256,
+}
+
 /// Per-variant mutable pool state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PoolState {
@@ -115,6 +143,7 @@ pub enum PoolState {
     V3(V3State),
     V4(V4State),
     Curve(CurveState),
+    Wrapper(WrapperState),
 }
 
 /// A tradable pool: static metadata + mutable [`PoolState`].
@@ -214,6 +243,30 @@ impl Pool {
         }
     }
 
+    /// Construct a wrapper/vault conversion "pool". `share` is the wrapper token
+    /// (wstETH / vault share), `asset` the underlying (stETH / vault asset).
+    pub fn new_wrapper(
+        address: Address,
+        share: Address,
+        asset: Address,
+        decimals_share: u8,
+        decimals_asset: u8,
+        state: WrapperState,
+    ) -> Self {
+        Pool {
+            id: PoolId::Address(address),
+            variant: DexVariant::Wrapper,
+            token0: share,
+            token1: asset,
+            decimals0: decimals_share,
+            decimals1: decimals_asset,
+            fee: 0,
+            tick_spacing: 0,
+            hooks: Address::ZERO,
+            state: PoolState::Wrapper(state),
+        }
+    }
+
     /// The other token in the pair given one side.
     pub fn other_token(&self, token: Address) -> Option<Address> {
         if token == self.token0 {
@@ -305,6 +358,33 @@ pub trait AmmPool {
     fn get_amount_out(&self, amount_in: U256, token_in: Address) -> Option<U256>;
 }
 
+#[cfg(test)]
+mod wrapper_tests {
+    use super::*;
+    use alloy_primitives::address;
+
+    #[test]
+    fn wrapper_rate_converts_both_directions() {
+        let e18 = U256::from(10u64).pow(U256::from(18));
+        // 1 share = 1.2 asset (e.g. wstETH at 1.2 stETH/wstETH).
+        let state = WrapperState {
+            kind: WrapperKind::WstEth,
+            one_share: e18,
+            rate: e18 * U256::from(12) / U256::from(10),
+        };
+        let share = address!("7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0"); // wstETH
+        let asset = address!("ae7ab96520DE3A18E5e111B5EaAb095312D7fE84"); // stETH
+        let p = Pool::new_wrapper(share, share, asset, 18, 18, state);
+
+        // 1 share -> 1.2 asset.
+        let out = p.get_amount_out(e18, share).unwrap();
+        assert_eq!(out, e18 * U256::from(12) / U256::from(10));
+        // 1.2 asset -> ~1 share (round-trips).
+        let back = p.get_amount_out(out, asset).unwrap();
+        assert_eq!(back, e18);
+    }
+}
+
 impl AmmPool for Pool {
     #[inline]
     fn id(&self) -> PoolId {
@@ -359,6 +439,20 @@ impl AmmPool for Pool {
                     s.amp,
                     s.fee,
                 )
+            }
+            // Wrapper: linear rate conversion. token0 = share, token1 = asset.
+            PoolState::Wrapper(w) => {
+                if zero_for_one {
+                    // share -> asset
+                    Some(amount_in * w.rate / w.one_share)
+                } else {
+                    // asset -> share
+                    if w.rate.is_zero() {
+                        None
+                    } else {
+                        Some(amount_in * w.one_share / w.rate)
+                    }
+                }
             }
             // Phase 5: V4 priced via REVM only for now.
             PoolState::V4(_) => None,

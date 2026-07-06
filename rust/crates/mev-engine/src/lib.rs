@@ -22,6 +22,7 @@ pub mod types;
 pub mod utils;
 pub mod curve_fetch;
 pub mod v3_fetch;
+pub mod wrapper_fetch;
 
 pub use bundler::{ArbOpportunity, Flashloan, PathParam};
 pub use engine::Engine;

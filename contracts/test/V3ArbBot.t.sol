@@ -123,6 +123,47 @@ contract V3ArbBotForkTest is Test {
         assertEq(IERC20(FRAX).balanceOf(address(bot)), 0, "FRAX spent");
     }
 
+    /// Wrapper hop, wstETH kind: unwrap wstETH -> stETH. fee packs
+    /// (kind=WSTETH(0) << 1) | dir=1 (share in) = 1. Output must exceed input
+    /// (wstETH accrues above 1 stETH).
+    function testWrapperUnwrapWstETH() public {
+        if (!_hasFork()) return;
+        address wstETH = 0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0;
+        address stETH = 0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84;
+        uint256 amountIn = 1e18;
+        deal(wstETH, address(bot), amountIn);
+
+        V3ArbBot.Hop[] memory hops = new V3ArbBot.Hop[](1);
+        hops[0] = V3ArbBot.Hop(3, wstETH, wstETH, stETH, 1); // (0<<1)|1
+
+        vm.prank(owner);
+        bot.execute(amountIn, 0, address(0), hops);
+
+        uint256 out = IERC20(stETH).balanceOf(address(bot));
+        assertGt(out, amountIn, "1 wstETH should unwrap to > 1 stETH");
+        emit log_named_uint("stETH received", out);
+    }
+
+    /// Wrapper hop, ERC-4626 kind: redeem sDAI -> DAI. fee packs
+    /// (kind=ERC4626(1) << 1) | dir=1 (share in) = 3. sDAI is worth > 1 DAI.
+    function testWrapperRedeemSDai() public {
+        if (!_hasFork()) return;
+        address sDAI = 0x83F20F44975D03b1b09e64809B757c47f942BEeA;
+        address DAI = 0x6B175474E89094C44Da98b954EedeAC495271d0F;
+        uint256 amountIn = 1000e18;
+        deal(sDAI, address(bot), amountIn);
+
+        V3ArbBot.Hop[] memory hops = new V3ArbBot.Hop[](1);
+        hops[0] = V3ArbBot.Hop(3, sDAI, sDAI, DAI, 3); // (1<<1)|1
+
+        vm.prank(owner);
+        bot.execute(amountIn, 0, address(0), hops);
+
+        uint256 out = IERC20(DAI).balanceOf(address(bot));
+        assertGt(out, amountIn, "1000 sDAI should redeem to > 1000 DAI");
+        emit log_named_uint("DAI received", out);
+    }
+
     /// Non-owner cannot call execute.
     function testOnlyOwnerExecutes() public {
         if (!_hasFork()) return;

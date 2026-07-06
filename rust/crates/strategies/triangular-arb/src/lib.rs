@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use alloy_primitives::{Address, U256};
 use amm_core::math::v2::reserves_to_price;
-use amm_core::pool::{DexVariant, Pool, PoolId, PoolState};
+use amm_core::pool::{DexVariant, Pool, PoolId, PoolState, WrapperKind};
 use amm_core::{generate_triangular_paths, ArbPath, PoolStore};
 use anyhow::Result;
 use async_trait::async_trait;
@@ -32,6 +32,7 @@ use mev_engine::messages::{Action, Event};
 use mev_engine::multi::get_v2_reserves;
 use mev_engine::types::Strategy;
 use mev_engine::v3_fetch::fetch_v3_states;
+use mev_engine::wrapper_fetch::fetch_wrappers;
 use mev_engine::DynProvider;
 
 /// Max concurrent V3 state fetches during the cold seed.
@@ -52,6 +53,8 @@ pub struct ArbConfig {
     pub v3_word_radius: i16,
     /// Curve StableSwap 2-coin plain-pool addresses to include as trading venues.
     pub curve_pools: Vec<Address>,
+    /// Wrapper/vault conversions to include as synthetic hops: `(address, kind)`.
+    pub wrappers: Vec<(Address, WrapperKind)>,
     pub cache_path: PathBuf,
     /// Max trade size to search, in whole base tokens.
     pub max_amount_in_whole: u128,
@@ -92,6 +95,7 @@ impl ArbConfig {
             tick_lens: chain.tick_lens_or_default(),
             v3_word_radius: chain.v3_word_radius as i16,
             curve_pools: chain.curve_pools.clone(),
+            wrappers: chain.wrapper_specs(),
             cache_path: PathBuf::from(&chain.cache_path),
             max_amount_in_whole: chain.max_amount_in_whole as u128,
             min_profit_units: chain.min_profit_units as u128,
@@ -189,6 +193,21 @@ impl TriangularArb {
                         let j = 1 - i;
                         let PoolId::Address(addr) = pool.id else { return None };
                         (2u8, addr, (i << 8) | j)
+                    }
+                    // Wrapper: the wrapper contract is its own "router"; pack
+                    // (kind<<1)|dir into `fee`. token0 = share, so token_in ==
+                    // token0 => unwrap/redeem (dir=1), else wrap/deposit (dir=0).
+                    DexVariant::Wrapper => {
+                        let kind = match &pool.state {
+                            PoolState::Wrapper(w) => match w.kind {
+                                WrapperKind::WstEth => 0u32,
+                                WrapperKind::Erc4626 => 1u32,
+                            },
+                            _ => return None,
+                        };
+                        let dir: u32 = if h.token_in == pool.token0 { 1 } else { 0 };
+                        let PoolId::Address(addr) = pool.id else { return None };
+                        (3u8, addr, (kind << 1) | dir)
                     }
                     _ => (0u8, self.cfg.v2_router?, pool.fee),
                 };
@@ -298,6 +317,23 @@ impl Strategy<Event, Action> for TriangularArb {
             info!("seeded {} / {} Curve pools", curve.len(), self.cfg.curve_pools.len());
         }
 
+        // 1c. Seed config-listed wrapper/vault conversions (wstETH, ERC-4626) as
+        //     synthetic share<->asset hops, and add them to the store.
+        if !self.cfg.wrappers.is_empty() {
+            let wraps = fetch_wrappers(&self.provider, &self.cfg.wrappers, V3_SEED_CONCURRENCY).await;
+            for wp in &wraps {
+                self.store.insert(Pool::new_wrapper(
+                    wp.share,
+                    wp.share,
+                    wp.asset,
+                    wp.decimals_share,
+                    wp.decimals_asset,
+                    wp.state,
+                ));
+            }
+            info!("seeded {} / {} wrappers", wraps.len(), self.cfg.wrappers.len());
+        }
+
         // 2. Generate triangular paths from the base token.
         let mut paths = generate_triangular_paths(&self.store, self.cfg.base_token);
         paths.retain(|p| !self.is_blacklisted(p));
@@ -325,8 +361,8 @@ impl Strategy<Event, Action> for TriangularArb {
             let PoolId::Address(addr) = pool.id else { continue };
             match pool.variant {
                 DexVariant::UniswapV3 => v3_addrs.push((addr, pool.tick_spacing)),
-                // Curve pools were already fully seeded at step 1b.
-                DexVariant::CurveStableSwap | DexVariant::UniswapV4 => {}
+                // Curve/wrapper pools were already fully seeded at steps 1b/1c.
+                DexVariant::CurveStableSwap | DexVariant::Wrapper | DexVariant::UniswapV4 => {}
                 DexVariant::UniswapV2 => v2_addrs.push(addr),
             }
         }

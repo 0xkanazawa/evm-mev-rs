@@ -16,7 +16,10 @@ pub mod v3;
 
 pub use graph::generate_triangular_paths;
 pub use path::{ArbPath, Hop};
-pub use pool::{AmmPool, CurveState, DexVariant, Pool, PoolId, PoolState, V2State, V3State, V4State};
+pub use pool::{
+    AmmPool, CurveState, DexVariant, Pool, PoolId, PoolState, V2State, V3State, V4State, WrapperKind,
+    WrapperState,
+};
 pub use store::PoolStore;
 
 #[cfg(test)]

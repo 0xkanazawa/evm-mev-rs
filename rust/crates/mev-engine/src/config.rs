@@ -85,6 +85,30 @@ pub struct ChainConfig {
     /// has no uniform factory event, so pools are listed rather than scanned).
     #[serde(default)]
     pub curve_pools: Vec<Address>,
+
+    // --- Wrapper / vault conversions (wstETH, ERC-4626, …). ---
+    #[serde(rename = "wrapper", default)]
+    pub wrappers: Vec<WrapperConfig>,
+}
+
+/// A rate-based wrapper conversion to include as a synthetic hop.
+#[derive(Debug, Clone, Deserialize)]
+pub struct WrapperConfig {
+    /// The wrapper/vault token (wstETH address, ERC-4626 vault address).
+    pub address: Address,
+    /// "wsteth" | "erc4626".
+    pub kind: String,
+}
+
+impl WrapperConfig {
+    /// Parse the string `kind` into a [`WrapperKind`], or `None` if unknown.
+    pub fn wrapper_kind(&self) -> Option<amm_core::pool::WrapperKind> {
+        match self.kind.as_str() {
+            "wsteth" => Some(amm_core::pool::WrapperKind::WstEth),
+            "erc4626" => Some(amm_core::pool::WrapperKind::Erc4626),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,6 +188,21 @@ impl ChainConfig {
     /// Chain's V3 TickLens deployment, defaulting to the mainnet address.
     pub fn tick_lens_or_default(&self) -> Address {
         self.tick_lens.unwrap_or(crate::v3_fetch::TICK_LENS)
+    }
+
+    /// Configured wrappers as `(address, kind)`, skipping unknown `kind`s (with
+    /// a warning).
+    pub fn wrapper_specs(&self) -> Vec<(Address, amm_core::pool::WrapperKind)> {
+        self.wrappers
+            .iter()
+            .filter_map(|w| match w.wrapper_kind() {
+                Some(k) => Some((w.address, k)),
+                None => {
+                    log::warn!("unknown wrapper kind '{}' for {}; skipping", w.kind, w.address);
+                    None
+                }
+            })
+            .collect()
     }
 
     /// First configured V2 router (used for every V2 hop of an arb path).
