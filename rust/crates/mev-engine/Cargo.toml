@@ -36,4 +36,5 @@ csv = { workspace = true }
 chrono = { workspace = true }
 rand = { workspace = true }
 itertools = { workspace = true }
-# revm + amms are introduced in Phase 3 (REVM harness) / Phase 4 (V3 tick math).
+# revm (local fork sim / V3-V4 pricing oracle) + amms (V3 tick math) arrive in
+# Phase 4. Phase 3b pre-submit validation uses node eth_call simulation.

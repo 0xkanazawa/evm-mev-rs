@@ -9,13 +9,14 @@
 use alloy::network::TransactionBuilder;
 use alloy::providers::{DynProvider, Provider};
 use alloy::rpc::types::TransactionRequest;
-use alloy_primitives::U256;
+use alloy_primitives::{Address, U256};
 use anyhow::Result;
 use async_trait::async_trait;
 use log::{error, info};
 
 use crate::bundler::{build_arb_calldata, profit_aware_fees};
 use crate::messages::Action;
+use crate::sim::validate_call;
 use crate::types::Executor;
 
 /// How an arb opportunity is submitted.
@@ -30,28 +31,37 @@ pub enum SubmitMode {
 pub struct ArbExecutor {
     /// Wallet-enabled provider (fills nonce + signs on send).
     provider: DynProvider,
+    /// Sender / bot owner address (required for the owner-gated eth_call sim).
+    sender: Address,
     mode: SubmitMode,
     /// Fraction of profit headroom to bid as priority fee (0..=100).
     bid_percentage: u64,
     /// Priority fee (wei) used when profit is unknown.
     default_tip_wei: u128,
+    /// Run an eth_call pre-submit validation and drop reverting arbs.
+    validate: bool,
     /// Builder endpoints (for the Phase 3c bundle path).
     builders: Vec<String>,
 }
 
 impl ArbExecutor {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         provider: DynProvider,
+        sender: Address,
         mode: SubmitMode,
         bid_percentage: u64,
         default_tip_wei: u128,
+        validate: bool,
         builders: Vec<String>,
     ) -> Self {
         Self {
             provider,
+            sender,
             mode,
             bid_percentage,
             default_tip_wei,
+            validate,
             builders,
         }
     }
@@ -82,6 +92,7 @@ impl Executor<Action> for ArbExecutor {
         );
 
         let tx = TransactionRequest::default()
+            .with_from(self.sender)
             .with_to(opp.bot_address)
             .with_input(calldata)
             .with_value(U256::ZERO)
@@ -89,8 +100,14 @@ impl Executor<Action> for ArbExecutor {
             .with_max_priority_fee_per_gas(max_priority)
             .with_max_fee_per_gas(max_fee);
 
-        // Phase 3b: REVM-validate `tx` against a fork here; skip submit if it
-        // reverts or nets < gas cost.
+        // Pre-submit validation: simulate against current state; drop reverts.
+        if self.validate {
+            let outcome = validate_call(&self.provider, tx.clone()).await;
+            if !outcome.is_ok() {
+                info!("pre-submit sim rejected arb (block {}): {outcome:?}", opp.target_block);
+                return Ok(());
+            }
+        }
 
         match self.mode {
             SubmitMode::Mempool => match self.provider.send_transaction(tx).await {

@@ -67,6 +67,9 @@ pub struct ChainConfig {
     /// Balancer vault / UniV2 pair to borrow from.
     #[serde(default)]
     pub flashloan_pool: Option<Address>,
+    /// Run an eth_call pre-submit simulation and drop reverting arbs.
+    #[serde(default = "default_true")]
+    pub validate_submit: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +114,9 @@ fn default_submit_mode() -> String {
 }
 fn default_flashloan_source() -> String {
     "none".to_string()
+}
+fn default_true() -> bool {
+    true
 }
 
 impl ChainConfig {

@@ -72,9 +72,11 @@ impl ChainWorker {
         let default_tip_wei = chain.default_tip_gwei as u128 * 1_000_000_000;
         engine.add_executor(Box::new(ArbExecutor::new(
             http.clone(),
+            self.signer.address(),
             mode,
             chain.bid_percentage,
             default_tip_wei,
+            chain.validate_submit,
             chain.submission.builders.clone(),
         )));
 
