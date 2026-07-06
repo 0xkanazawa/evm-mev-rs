@@ -78,7 +78,9 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   # flashloan_source = "balancer"   # "balancer" (0%) | "univ2" (0.30%) | "univ3" (pool fee) | "none"
   # flashloan_pool = "0xBA12222222228d8Ba445958a75a0704d566BF2C8"  # Balancer vault
   #   (for univ2/univ3 set flashloan_pool to a pair/pool holding the base token)
-  # submit_mode = "bundle"   # or "mempool"
+  # submit_mode = "bundle"   # "mempool" | "bundle" | "dryrun"
+  #   dryrun: simulate every opportunity via eth_call (funding the sender's ETH
+  #   via stateOverride) and log the result — never signs or broadcasts.
 
   # Named builders (flashbots/titan authenticate with SIGNING_KEY) or raw URLs.
   # Used only when submit_mode = "bundle".

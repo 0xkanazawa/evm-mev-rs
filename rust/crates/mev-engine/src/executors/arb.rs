@@ -21,16 +21,23 @@ use log::{error, info, warn};
 use crate::builder_client::{bundle_params, send_bundle, Builder};
 use crate::bundler::{build_arb_calldata, profit_aware_fees};
 use crate::messages::Action;
-use crate::sim::validate_call;
+use crate::sim::{fund_native_override, validate_call};
 use crate::types::Executor;
+
+/// Native balance the dry-run/validation sim grants the sender so an `eth_call`
+/// can never fail for "insufficient funds for gas" (1e6 ETH).
+const SIM_SENDER_BALANCE_WEI: u128 = 1_000_000_000_000_000_000_000_000;
 
 /// How an arb opportunity is submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitMode {
-    /// Public mempool (this phase).
+    /// Public mempool.
     Mempool,
-    /// Bundle to builders (Phase 3c; currently logs).
+    /// Bundle to builders.
     Bundle,
+    /// Simulate (`eth_call` with state overrides) and log the result; never
+    /// sign or broadcast. A safe end-to-end dry run.
+    DryRun,
 }
 
 pub struct ArbExecutor {
@@ -190,9 +197,33 @@ impl Executor<Action> for ArbExecutor {
             .with_max_priority_fee_per_gas(max_priority)
             .with_max_fee_per_gas(max_fee);
 
-        // Pre-submit validation: simulate against current state; drop reverts.
-        if self.validate {
-            let outcome = validate_call(&self.provider, tx.clone()).await;
+        // Simulate when validating or in dry-run mode. Fund the sender's native
+        // balance so the call can't fail for gas; flashloan paths need no other
+        // override (the loan supplies capital). For inventory (LOAN_NONE) paths
+        // on an unfunded bot, add ERC20 balance overrides via `sim::with_erc20_*`.
+        let dry_run = self.mode == SubmitMode::DryRun;
+        if self.validate || dry_run {
+            let overrides = Some(fund_native_override(
+                self.sender,
+                U256::from(SIM_SENDER_BALANCE_WEI),
+            ));
+            let outcome = validate_call(&self.provider, tx.clone(), overrides).await;
+
+            if dry_run {
+                match &outcome {
+                    o if o.is_ok() => info!(
+                        "[dry-run] arb WOULD execute (no revert): bot={} amount_in={} hops={} flashloan={:?} est_profit={} wei, gas={} tip={} max_fee={} target_block={}",
+                        opp.bot_address, opp.amount_in, opp.path.len(), opp.flashloan,
+                        opp.est_profit_wei, opp.gas_estimate, max_priority, max_fee, opp.target_block,
+                    ),
+                    other => info!(
+                        "[dry-run] arb would REVERT (not sent): {other:?} (bot={} amount_in={} target_block={})",
+                        opp.bot_address, opp.amount_in, opp.target_block,
+                    ),
+                }
+                return Ok(());
+            }
+
             if !outcome.is_ok() {
                 info!("pre-submit sim rejected arb (block {}): {outcome:?}", opp.target_block);
                 return Ok(());
@@ -200,6 +231,7 @@ impl Executor<Action> for ArbExecutor {
         }
 
         match self.mode {
+            SubmitMode::DryRun => unreachable!("dry run returned above"),
             SubmitMode::Mempool => match self.provider.send_transaction(tx).await {
                 Ok(pending) => info!(
                     "submitted arb tx {} (tip {max_priority} wei, target block {})",

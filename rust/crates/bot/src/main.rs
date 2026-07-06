@@ -86,6 +86,7 @@ impl ChainWorker {
         // gas bidding.
         let mode = match chain.submit_mode.as_str() {
             "bundle" => SubmitMode::Bundle,
+            "dryrun" => SubmitMode::DryRun,
             _ => SubmitMode::Mempool,
         };
         let default_tip_wei = chain.default_tip_gwei as u128 * 1_000_000_000;
