@@ -18,3 +18,20 @@ futures = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+
+# EVM stack: providers, ws/http transports, rpc types, signer, sol! macro
+alloy = { workspace = true }
+alloy-primitives = { workspace = true }
+alloy-sol-types = { workspace = true }
+
+# Bundle / builder submission
+alloy-mev = { workspace = true }
+
+# State cache, discovery cache, misc
+dashmap = { workspace = true }
+serde = { workspace = true }
+csv = { workspace = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+itertools = { workspace = true }
+# revm + amms are introduced in Phase 3 (REVM harness) / Phase 4 (V3 tick math).

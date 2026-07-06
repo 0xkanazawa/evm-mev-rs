@@ -5,8 +5,18 @@
 //! cache, and the REVM harness build on top (added in later phases). Strategies
 //! live in their own crates and depend only on [`types`].
 
+pub mod abi;
+pub mod collectors;
+pub mod decode;
+pub mod discovery;
 pub mod engine;
+pub mod executors;
+pub mod messages;
+pub mod multi;
+pub mod provider;
 pub mod types;
+pub mod utils;
 
 pub use engine::Engine;
+pub use messages::{Action, BundleAction, Event, NewBlock};
 pub use types::{Collector, CollectorMap, CollectorStream, Executor, ExecutorMap, Strategy};
