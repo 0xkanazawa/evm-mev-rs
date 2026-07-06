@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.13;
+
+import "forge-std/Test.sol";
+import "openzeppelin-contracts/token/ERC20/IERC20.sol";
+import "../src/V3ArbBot.sol";
+
+/// Fork test: exercises the V3 hop path end-to-end against mainnet state.
+/// Runs only when FORK_RPC_URL is set:
+///   FORK_RPC_URL=... forge test --match-contract V3ArbBotForkTest
+contract V3ArbBotForkTest is Test {
+    address constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
+    address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
+    address constant V3_ROUTER = 0xE592427A0AEce92De3Edee1F18E0157C05861564; // SwapRouter
+    address constant V2_ROUTER = 0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D; // Uniswap V2
+
+    V3ArbBot bot;
+    address owner = address(0xB0B);
+
+    function setUp() public {
+        try vm.envString("FORK_RPC_URL") returns (string memory url) {
+            vm.createSelectFork(url);
+        } catch {
+            return; // no fork; tests below early-return
+        }
+        vm.prank(owner);
+        bot = new V3ArbBot(owner, WETH);
+    }
+
+    function _hasFork() internal view returns (bool) {
+        return address(bot) != address(0);
+    }
+
+    /// A single V3 hop (USDC -> WETH) via the bot's owner-only `execute`
+    /// (no flashloan) leaves the bot holding WETH.
+    function testV3SingleHopSwap() public {
+        if (!_hasFork()) return;
+
+        uint256 amountIn = 1_000e6; // 1000 USDC
+        deal(USDC, address(bot), amountIn);
+
+        V3ArbBot.Hop[] memory hops = new V3ArbBot.Hop[](1);
+        hops[0] = V3ArbBot.Hop({
+            variant: 1, // V3
+            router: V3_ROUTER,
+            tokenIn: USDC,
+            tokenOut: WETH,
+            fee: 500
+        });
+
+        vm.prank(owner);
+        bot.execute(amountIn, 0 /* LOAN_NONE */, address(0), hops);
+
+        uint256 wethOut = IERC20(WETH).balanceOf(address(bot));
+        assertGt(wethOut, 0, "bot should hold WETH after the V3 swap");
+        emit log_named_uint("WETH received", wethOut);
+        // USDC should be spent.
+        assertLt(IERC20(USDC).balanceOf(address(bot)), amountIn);
+    }
+
+    /// Non-owner cannot call execute.
+    function testOnlyOwnerExecutes() public {
+        if (!_hasFork()) return;
+        V3ArbBot.Hop[] memory hops = new V3ArbBot.Hop[](1);
+        hops[0] = V3ArbBot.Hop(1, V3_ROUTER, USDC, WETH, 500);
+        vm.expectRevert(bytes("not owner"));
+        bot.execute(1e6, 0, address(0), hops);
+    }
+}
