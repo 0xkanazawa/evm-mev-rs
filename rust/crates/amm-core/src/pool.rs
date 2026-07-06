@@ -199,6 +199,31 @@ impl Pool {
             _ => false,
         }
     }
+
+    /// Replace the whole V3 state (called on the cold seed with fetched
+    /// `slot0`/`liquidity`/ticks). No-op for non-V3 pools.
+    pub fn set_v3_full_state(&mut self, state: V3State) {
+        if let PoolState::V3(s) = &mut self.state {
+            *s = state;
+        }
+    }
+
+    /// Warm-update V3 price/liquidity/tick from a decoded `Swap` log, keeping the
+    /// resident tick map (which only changes on Mint/Burn). Returns whether
+    /// anything changed.
+    pub fn set_v3_state(&mut self, sqrt_price_x96: U256, liquidity: u128, tick: i32) -> bool {
+        match &mut self.state {
+            PoolState::V3(s) => {
+                let changed =
+                    s.sqrt_price_x96 != sqrt_price_x96 || s.liquidity != liquidity || s.tick != tick;
+                s.sqrt_price_x96 = sqrt_price_x96;
+                s.liquidity = liquidity;
+                s.tick = tick;
+                changed
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Static-dispatch quoting interface. Implemented directly on the concrete

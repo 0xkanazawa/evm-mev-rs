@@ -32,6 +32,18 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   start_block = 10000835
   fee = 300
 
+  [[chain.factory]]
+  address = "0x1F98431c8aD98523631AE4a59f267346ea31F984"  # Uniswap V3
+  variant = "UniswapV3"
+  start_block = 12369621
+  # V3 fee/tickSpacing come per-pool from the PoolCreated event.
+
+  # V3 tick state is seeded via the canonical TickLens (mainnet default shown;
+  # set `tick_lens = "0x..."` per chain if different). `v3_word_radius` controls
+  # how many tick-bitmap words are cached around each pool's price (default 5).
+  # tick_lens = "0xbfd8137f7d1516D3ea5cA83523914859ec47F573"
+  # v3_word_radius = 5
+
   [[chain.router]]
   address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap V2 router
   variant = "UniswapV2"

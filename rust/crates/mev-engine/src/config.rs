@@ -70,6 +70,15 @@ pub struct ChainConfig {
     /// Run an eth_call pre-submit simulation and drop reverting arbs.
     #[serde(default = "default_true")]
     pub validate_submit: bool,
+
+    // --- V3 discovery / seeding (Phase 4). ---
+    /// Chain's Uniswap V3 TickLens deployment. Defaults to the mainnet address.
+    #[serde(default)]
+    pub tick_lens: Option<Address>,
+    /// TickLens bitmap-word radius fetched around each V3 pool's price when
+    /// seeding its ticks (larger = deeper book cached, more RPC per pool).
+    #[serde(default = "default_v3_word_radius")]
+    pub v3_word_radius: u16,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -118,15 +127,37 @@ fn default_flashloan_source() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_v3_word_radius() -> u16 {
+    5
+}
 
 impl ChainConfig {
-    /// V2 factories only (used by the current triangular-arb V2 discovery;
-    /// V3/V4 factories are consumed in Phases 4/5).
+    /// V2 factories only.
     pub fn v2_factories(&self) -> Vec<&FactoryConfig> {
         self.factories
             .iter()
             .filter(|f| matches!(f.variant, DexVariant::UniswapV2))
             .collect()
+    }
+
+    /// All V2 + V3 factories as discovery descriptors (V4 is a scaffold and is
+    /// omitted). Used by the strategy's `sync_state` pool discovery.
+    pub fn discovery_factories(&self) -> Vec<crate::discovery::Factory> {
+        self.factories
+            .iter()
+            .filter(|f| !matches!(f.variant, DexVariant::UniswapV4))
+            .map(|f| crate::discovery::Factory {
+                address: f.address,
+                variant: f.variant,
+                start_block: f.start_block,
+                fee: f.fee,
+            })
+            .collect()
+    }
+
+    /// Chain's V3 TickLens deployment, defaulting to the mainnet address.
+    pub fn tick_lens_or_default(&self) -> Address {
+        self.tick_lens.unwrap_or(crate::v3_fetch::TICK_LENS)
     }
 
     /// First configured V2 router (used for every V2 hop of an arb path).

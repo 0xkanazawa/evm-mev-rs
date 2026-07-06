@@ -25,12 +25,16 @@ use log::{info, warn};
 
 use mev_engine::bundler::{ArbOpportunity, Flashloan, PathParam};
 use mev_engine::config::ChainConfig;
-use mev_engine::decode::decode_v2_sync;
-use mev_engine::discovery::load_v2_pools;
+use mev_engine::decode::{decode_v2_sync, decode_v3_swap};
+use mev_engine::discovery::{load_pools, Factory};
 use mev_engine::messages::{Action, Event};
 use mev_engine::multi::get_v2_reserves;
 use mev_engine::types::Strategy;
+use mev_engine::v3_fetch::fetch_v3_states;
 use mev_engine::DynProvider;
+
+/// Max concurrent V3 state fetches during the cold seed.
+const V3_SEED_CONCURRENCY: usize = 10;
 
 /// Per-chain parameters for the triangular-arb strategy, built from a
 /// `mev_engine::config::ChainConfig`.
@@ -38,9 +42,13 @@ use mev_engine::DynProvider;
 pub struct ArbConfig {
     pub base_token: Address,
     pub base_decimals: u8,
-    /// V2 factories to discover pools from: `(address, start_block, native_fee)`.
-    pub factories: Vec<(Address, u64, u32)>,
+    /// V2 + V3 factories to discover pools from.
+    pub factories: Vec<Factory>,
     pub multicall: Address,
+    /// V3 TickLens deployment for seeding V3 tick state.
+    pub tick_lens: Address,
+    /// TickLens bitmap-word radius fetched around each V3 pool at seed time.
+    pub v3_word_radius: i16,
     pub cache_path: PathBuf,
     /// Max trade size to search, in whole base tokens.
     pub max_amount_in_whole: u128,
@@ -75,12 +83,10 @@ impl ArbConfig {
         ArbConfig {
             base_token: chain.base_token,
             base_decimals: chain.base_decimals,
-            factories: chain
-                .v2_factories()
-                .iter()
-                .map(|f| (f.address, f.start_block, f.fee))
-                .collect(),
+            factories: chain.discovery_factories(),
             multicall: chain.multicall,
+            tick_lens: chain.tick_lens_or_default(),
+            v3_word_radius: chain.v3_word_radius as i16,
             cache_path: PathBuf::from(&chain.cache_path),
             max_amount_in_whole: chain.max_amount_in_whole as u128,
             min_profit_units: chain.min_profit_units as u128,
@@ -250,8 +256,9 @@ impl TriangularArb {
 #[async_trait]
 impl Strategy<Event, Action> for TriangularArb {
     async fn sync_state(&mut self) -> Result<()> {
-        // 1. Discover pools (cached CSV or PairCreated scan across factories).
-        let pools = load_v2_pools(
+        // 1. Discover pools (cached CSV or creation-event scan across V2/V3
+        //    factories, incremental since the last run).
+        let pools = load_pools(
             &self.provider,
             self.cfg.multicall,
             &self.cfg.factories,
@@ -279,23 +286,51 @@ impl Strategy<Event, Action> for TriangularArb {
         self.paths = paths;
         self.paths_by_pool = paths_by_pool;
 
-        // 4. Cold-seed reserves for the pools used by paths.
-        let addrs: Vec<Address> = needed
-            .iter()
-            .filter_map(|&idx| match self.store.pool(idx).id {
-                PoolId::Address(a) => Some(a),
-                PoolId::Hash(_) => None,
-            })
-            .collect();
-        let reserves = get_v2_reserves(&self.provider, self.cfg.multicall, &addrs).await?;
-        let mut seeded = 0usize;
+        // 4. Cold-seed state for the pools used by paths, split by variant:
+        //    V2 reserves via one multicall; V3 slot0+liquidity+ticks concurrently.
+        let mut v2_addrs: Vec<Address> = Vec::new();
+        let mut v3_addrs: Vec<(Address, i32)> = Vec::new();
+        for &idx in &needed {
+            let pool = self.store.pool(idx);
+            let PoolId::Address(addr) = pool.id else { continue };
+            match pool.variant {
+                DexVariant::UniswapV3 => v3_addrs.push((addr, pool.tick_spacing)),
+                _ => v2_addrs.push(addr),
+            }
+        }
+
+        // V2.
+        let reserves = get_v2_reserves(&self.provider, self.cfg.multicall, &v2_addrs).await?;
+        let mut v2_seeded = 0usize;
         for (addr, (r0, r1)) in reserves {
             if let Some(pool) = self.store.get_mut(&PoolId::Address(addr)) {
                 pool.set_v2_reserves(r0, r1);
-                seeded += 1;
+                v2_seeded += 1;
             }
         }
-        info!("seeded reserves for {seeded} pools");
+
+        // V3.
+        let mut v3_seeded = 0usize;
+        if !v3_addrs.is_empty() {
+            let states = fetch_v3_states(
+                &self.provider,
+                self.cfg.tick_lens,
+                &v3_addrs,
+                self.cfg.v3_word_radius,
+                V3_SEED_CONCURRENCY,
+            )
+            .await;
+            for (addr, state) in states {
+                if let Some(pool) = self.store.get_mut(&PoolId::Address(addr)) {
+                    pool.set_v3_full_state(state);
+                    v3_seeded += 1;
+                }
+            }
+        }
+        info!(
+            "seeded state for {v2_seeded} V2 + {v3_seeded}/{} V3 pools",
+            v3_addrs.len()
+        );
         if self.paths.is_empty() {
             warn!("no triangular paths found — check factory/base token config");
         }
@@ -305,9 +340,15 @@ impl Strategy<Event, Action> for TriangularArb {
     async fn process_event(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::Log(log) => {
+                // V2 Sync -> overwrite reserves; V3 Swap -> overwrite price/liq/tick.
                 if let Some((pool, r0, r1)) = decode_v2_sync(&log) {
                     if let Some(idx) = self.store.index_of(&PoolId::Address(pool)) {
                         self.store.pool_mut(idx).set_v2_reserves(r0, r1);
+                        self.touched.insert(idx);
+                    }
+                } else if let Some((pool, sqrt_price, liquidity, tick)) = decode_v3_swap(&log) {
+                    if let Some(idx) = self.store.index_of(&PoolId::Address(pool)) {
+                        self.store.pool_mut(idx).set_v3_state(sqrt_price, liquidity, tick);
                         self.touched.insert(idx);
                     }
                 }

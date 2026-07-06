@@ -8,10 +8,12 @@ use std::path::PathBuf;
 
 use alloy::rpc::types::Filter;
 use alloy::signers::local::PrivateKeySigner;
+use alloy::sol_types::SolEvent;
 use anyhow::{Context, Result};
 use log::{error, info};
 use tokio::task::JoinSet;
 
+use mev_engine::abi::{IUniswapV2Pair, IUniswapV3Pool};
 use mev_engine::builder_client::parse_builders;
 use mev_engine::collectors::{BlockCollector, LogCollector};
 use mev_engine::config::{ChainConfig, GlobalConfig};
@@ -64,9 +66,13 @@ impl ChainWorker {
             Box::new(BlockCollector::new(ws.clone())),
             Event::Block,
         )));
-        let sync_filter = Filter::new().event("Sync(uint112,uint112)");
+        // Warm-update logs: V2 `Sync` (reserves) and V3 `Swap` (price/liq/tick).
+        let state_filter = Filter::new().event_signature(vec![
+            IUniswapV2Pair::Sync::SIGNATURE_HASH,
+            IUniswapV3Pool::Swap::SIGNATURE_HASH,
+        ]);
         engine.add_collector(Box::new(CollectorMap::new(
-            Box::new(LogCollector::new(ws.clone(), sync_filter)),
+            Box::new(LogCollector::new(ws.clone(), state_filter)),
             Event::Log,
         )));
 

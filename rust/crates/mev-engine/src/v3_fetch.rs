@@ -6,17 +6,22 @@ use alloy::primitives::{address, Address, U256};
 use alloy::providers::DynProvider;
 use amm_core::pool::V3State;
 use anyhow::Result;
+use futures::stream::{self, StreamExt};
+use log::warn;
 use std::collections::BTreeMap;
 
 use crate::abi::{ITickLens, IUniswapV3Pool};
 
-/// Canonical Uniswap V3 TickLens (Ethereum mainnet).
+/// Canonical Uniswap V3 TickLens (Ethereum mainnet). Other chains configure
+/// their own via `ChainConfig::tick_lens`.
 pub const TICK_LENS: Address = address!("bfd8137f7d1516D3ea5cA83523914859ec47F573");
 
 /// Fetch V3 state for `pool`, loading initialized ticks for `±word_radius`
 /// bitmap words around the current tick (enough for small/medium trades).
+/// `lens` is the chain's TickLens deployment.
 pub async fn fetch_v3_state(
     provider: &DynProvider,
+    lens: Address,
     pool: Address,
     tick_spacing: i32,
     word_radius: i16,
@@ -36,7 +41,7 @@ pub async fn fetch_v3_state(
     };
     let current_word = (compressed >> 8) as i16;
 
-    let lens = ITickLens::new(TICK_LENS, provider.clone());
+    let lens = ITickLens::new(lens, provider.clone());
     let mut ticks: BTreeMap<i32, i128> = BTreeMap::new();
     for w in (current_word - word_radius)..=(current_word + word_radius) {
         let populated = lens.getPopulatedTicksInWord(pool, w).call().await?;
@@ -51,6 +56,36 @@ pub async fn fetch_v3_state(
         tick,
         ticks,
     })
+}
+
+/// Concurrently seed V3 state for many pools (`(pool, tick_spacing)`), bounded to
+/// `concurrency` in-flight fetches. Pools whose fetch fails are logged and
+/// omitted (they simply stay unpriced until the next sync). Returns only the
+/// successful `(pool, state)` pairs.
+pub async fn fetch_v3_states(
+    provider: &DynProvider,
+    lens: Address,
+    pools: &[(Address, i32)],
+    word_radius: i16,
+    concurrency: usize,
+) -> Vec<(Address, V3State)> {
+    stream::iter(pools.iter().copied())
+        .map(|(pool, tick_spacing)| {
+            let provider = provider.clone();
+            async move {
+                match fetch_v3_state(&provider, lens, pool, tick_spacing, word_radius).await {
+                    Ok(state) => Some((pool, state)),
+                    Err(e) => {
+                        warn!("v3 seed failed for {pool}: {e}");
+                        None
+                    }
+                }
+            }
+        })
+        .buffer_unordered(concurrency.max(1))
+        .filter_map(|x| async move { x })
+        .collect()
+        .await
 }
 
 #[cfg(test)]
@@ -78,7 +113,7 @@ mod tests {
         let fee: u32 = 500;
         let tick_spacing = 10;
 
-        let state = fetch_v3_state(&provider, pool, tick_spacing, 8)
+        let state = fetch_v3_state(&provider, TICK_LENS, pool, tick_spacing, 8)
             .await
             .expect("fetch v3 state");
         assert!(!state.ticks.is_empty(), "expected some initialized ticks");

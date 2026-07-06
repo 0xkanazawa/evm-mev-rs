@@ -6,7 +6,7 @@ use alloy::primitives::{Address, U256};
 use alloy::rpc::types::Log;
 use alloy::sol_types::SolEvent;
 
-use crate::abi::IUniswapV2Pair;
+use crate::abi::{IUniswapV2Pair, IUniswapV3Pool};
 
 /// Decode a V2 `Sync(uint112,uint112)` log into `(pool, reserve0, reserve1)`.
 /// Returns `None` for non-`Sync` logs.
@@ -17,5 +17,19 @@ pub fn decode_v2_sync(log: &Log) -> Option<(Address, U256, U256)> {
         pool,
         U256::from(decoded.reserve0),
         U256::from(decoded.reserve1),
+    ))
+}
+
+/// Decode a V3 `Swap` log into `(pool, sqrtPriceX96, liquidity, tick)` — the
+/// post-swap price/liquidity/tick, used to warm-update the pool in place. The
+/// resident tick map is untouched (it only changes on Mint/Burn). Returns `None`
+/// for non-`Swap` logs.
+pub fn decode_v3_swap(log: &Log) -> Option<(Address, U256, u128, i32)> {
+    let d = IUniswapV3Pool::Swap::decode_log(&log.inner).ok()?;
+    Some((
+        log.inner.address,
+        U256::from(d.sqrtPriceX96),
+        d.liquidity,
+        d.tick.as_i32(),
     ))
 }
