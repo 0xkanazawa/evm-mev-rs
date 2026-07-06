@@ -1,24 +1,13 @@
-//! Arbitrage transaction construction. Ports the old `bundler::order_tx`
-//! calldata packing to alloy, and adds Artemis-style profit-aware gas bidding.
-//!
-//! Calldata layout (matches `V2ArbBot.sol`'s `fallback()` + `_execute`): a flat
-//! sequence of 32-byte words with no function selector, so the call lands in
-//! `fallback()`:
-//!
-//! ```text
-//! word0  amountIn (uint256)
-//! word1  useLoan  (uint256: 0=none, 1=Balancer, 2=UniswapV2 flashswap)
-//! word2  loanPool (address)              // Balancer vault / UniV2 pair
-//! word3  router_1 (address)              // then 3 words per hop:
-//! word4  tokenIn_1(address)              //   router, tokenIn, tokenOut
-//! word5  tokenOut_1(address)
-//! ...    (repeated per hop)
-//! ```
-//! `_execute` derives `nhop = len(data)/0x60 - 1`.
+//! Arbitrage transaction construction: ABI-encodes `V3ArbBot.execute(amountIn,
+//! loanType, loanPool, Hop[])` (a typed call, not the old bit-packed fallback
+//! calldata), and adds Artemis-style profit-aware gas bidding.
 
-use alloy_primitives::{Address, Bytes, U256};
+use alloy::sol_types::SolCall;
+use alloy_primitives::{aliases::U24, Address, Bytes, U256};
 
-/// Flashloan source selector, matching the contract's `useLoan` values.
+use crate::abi::{executeCall, Hop};
+
+/// Flashloan source selector, matching the contract's `loanType` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flashloan {
     None = 0,
@@ -29,9 +18,13 @@ pub enum Flashloan {
 /// One hop of the on-chain swap path.
 #[derive(Debug, Clone, Copy)]
 pub struct PathParam {
+    /// 0 = Uniswap V2, 1 = Uniswap V3.
+    pub variant: u8,
     pub router: Address,
     pub token_in: Address,
     pub token_out: Address,
+    /// V3 fee tier in pips (ignored for V2).
+    pub fee: u32,
 }
 
 /// A sized, ready-to-submit arbitrage opportunity emitted by a strategy. The
@@ -50,34 +43,30 @@ pub struct ArbOpportunity {
     pub gas_estimate: u64,
 }
 
-#[inline]
-fn push_u256(buf: &mut Vec<u8>, v: U256) {
-    buf.extend_from_slice(&v.to_be_bytes::<32>());
-}
-
-#[inline]
-fn push_addr(buf: &mut Vec<u8>, a: Address) {
-    buf.extend_from_slice(&[0u8; 12]); // left-pad address to 32 bytes
-    buf.extend_from_slice(a.as_slice());
-}
-
-/// Build the raw (selector-less) calldata for `V2ArbBot`'s `fallback()`.
+/// ABI-encode the `V3ArbBot.execute(...)` call (selector + typed `Hop[]`).
 pub fn build_arb_calldata(
     amount_in: U256,
     flashloan: Flashloan,
     loan_from: Address,
     path: &[PathParam],
 ) -> Bytes {
-    let mut buf = Vec::with_capacity(32 * (3 + 3 * path.len()));
-    push_u256(&mut buf, amount_in);
-    push_u256(&mut buf, U256::from(flashloan as u64));
-    push_addr(&mut buf, loan_from);
-    for hop in path {
-        push_addr(&mut buf, hop.router);
-        push_addr(&mut buf, hop.token_in);
-        push_addr(&mut buf, hop.token_out);
-    }
-    Bytes::from(buf)
+    let hops: Vec<Hop> = path
+        .iter()
+        .map(|p| Hop {
+            variant: p.variant,
+            router: p.router,
+            tokenIn: p.token_in,
+            tokenOut: p.token_out,
+            fee: U24::from(p.fee),
+        })
+        .collect();
+    let call = executeCall {
+        amountIn: amount_in,
+        loanType: flashloan as u8,
+        loanPool: loan_from,
+        hops,
+    };
+    Bytes::from(call.abi_encode())
 }
 
 /// Profit-aware EIP-1559 fees (Artemis `GasBidInfo`): break-even gas price is
@@ -109,7 +98,7 @@ mod tests {
     use alloy_primitives::address;
 
     #[test]
-    fn calldata_layout_is_packed_words() {
+    fn calldata_encodes_execute_call() {
         let r = address!("1111111111111111111111111111111111111111");
         let ti = address!("2222222222222222222222222222222222222222");
         let to = address!("3333333333333333333333333333333333333333");
@@ -118,20 +107,20 @@ mod tests {
             U256::from(1000u64),
             Flashloan::Balancer,
             vault,
-            &[PathParam { router: r, token_in: ti, token_out: to }],
+            &[PathParam { variant: 1, router: r, token_in: ti, token_out: to, fee: 500 }],
         );
-        // 3 header words + 3 hop words = 6 words = 192 bytes.
-        assert_eq!(data.len(), 192);
-        // word0 = amountIn
-        assert_eq!(U256::from_be_slice(&data[0..32]), U256::from(1000u64));
-        // word1 = useLoan = 1 (Balancer)
-        assert_eq!(U256::from_be_slice(&data[32..64]), U256::from(1u64));
-        // word2 = loanPool (address right-aligned)
-        assert_eq!(Address::from_slice(&data[64 + 12..96]), vault);
-        // word3 = router_1
-        assert_eq!(Address::from_slice(&data[96 + 12..128]), r);
-        // nhop derivation the contract uses: len/0x60 - 1 == 1
-        assert_eq!(data.len() / 0x60 - 1, 1);
+        // Starts with the execute() selector.
+        assert_eq!(&data[0..4], &executeCall::SELECTOR);
+        // Decodes back to the same arguments.
+        let decoded = executeCall::abi_decode(&data).expect("decode");
+        assert_eq!(decoded.amountIn, U256::from(1000u64));
+        assert_eq!(decoded.loanType, 1u8);
+        assert_eq!(decoded.loanPool, vault);
+        assert_eq!(decoded.hops.len(), 1);
+        assert_eq!(decoded.hops[0].variant, 1u8);
+        assert_eq!(decoded.hops[0].router, r);
+        assert_eq!(decoded.hops[0].tokenIn, ti);
+        assert_eq!(decoded.hops[0].fee, U24::from(500u32));
     }
 
     #[test]

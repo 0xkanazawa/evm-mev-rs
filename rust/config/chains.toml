@@ -33,8 +33,19 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   fee = 300
 
   [[chain.router]]
-  address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap router
+  address = "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F"  # SushiSwap V2 router
   variant = "UniswapV2"
+
+  [[chain.router]]
+  address = "0xE592427A0AEce92De3Edee1F18E0157C05861564"  # Uniswap V3 SwapRouter
+  variant = "UniswapV3"
+
+  # --- Execution (optional). Without bot_address the bot is detection-only. ---
+  # weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+  # bot_address = "0x...deployed V3ArbBot..."
+  # flashloan_source = "balancer"
+  # flashloan_pool = "0xBA12222222228d8Ba445958a75a0704d566BF2C8"  # Balancer vault
+  # submit_mode = "bundle"   # or "mempool"
 
   # Named builders (flashbots/titan authenticate with SIGNING_KEY) or raw URLs.
   # Used only when submit_mode = "bundle".

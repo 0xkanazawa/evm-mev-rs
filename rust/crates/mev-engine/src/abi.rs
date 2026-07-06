@@ -65,6 +65,19 @@ sol! {
     }
 }
 
+// V3ArbBot's typed multi-hop entry point (replaces the old bit-packed calldata).
+sol! {
+    #[derive(Debug)]
+    struct Hop {
+        uint8 variant;   // 0 = V2, 1 = V3
+        address router;
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;      // V3 fee tier (ignored for V2)
+    }
+    function execute(uint256 amountIn, uint8 loanType, address loanPool, Hop[] hops) external;
+}
+
 sol! {
     #[sol(rpc)]
     #[derive(Debug)]

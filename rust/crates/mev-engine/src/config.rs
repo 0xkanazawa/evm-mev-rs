@@ -129,11 +129,20 @@ impl ChainConfig {
             .collect()
     }
 
-    /// First configured V2 router (used for every hop of a V2 arb path).
+    /// First configured V2 router (used for every V2 hop of an arb path).
     pub fn v2_router(&self) -> Option<Address> {
+        self.router_for(DexVariant::UniswapV2)
+    }
+
+    /// First configured V3 router (SwapRouter), used for V3 hops.
+    pub fn v3_router(&self) -> Option<Address> {
+        self.router_for(DexVariant::UniswapV3)
+    }
+
+    fn router_for(&self, variant: DexVariant) -> Option<Address> {
         self.routers
             .iter()
-            .find(|r| matches!(r.variant, DexVariant::UniswapV2))
+            .find(|r| r.variant == variant)
             .map(|r| r.address)
     }
 }

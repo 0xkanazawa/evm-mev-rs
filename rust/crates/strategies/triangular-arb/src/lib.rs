@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use alloy_primitives::{Address, U256};
 use amm_core::math::v2::reserves_to_price;
-use amm_core::pool::{PoolId, PoolState};
+use amm_core::pool::{DexVariant, PoolId, PoolState};
 use amm_core::{generate_triangular_paths, ArbPath, PoolStore};
 use anyhow::Result;
 use async_trait::async_trait;
@@ -51,10 +51,12 @@ pub struct ArbConfig {
     pub blacklist: Vec<Address>,
 
     // --- Execution (Phase 3). ---
-    /// Deployed V2ArbBot address; `None` => detection-only mode.
+    /// Deployed arb-bot address; `None` => detection-only mode.
     pub bot_address: Option<Address>,
-    /// V2 router used for every hop; `None` => detection-only mode.
-    pub router: Option<Address>,
+    /// V2 router (for V2 hops); `None` => V2 paths not executable.
+    pub v2_router: Option<Address>,
+    /// V3 SwapRouter (for V3 hops); `None` => V3 paths not executable.
+    pub v3_router: Option<Address>,
     /// WETH address for profit→wei conversion (profit-aware bidding).
     pub weth: Option<Address>,
     pub flashloan: Flashloan,
@@ -85,7 +87,8 @@ impl ArbConfig {
             gas_estimate: chain.gas_estimate,
             blacklist: chain.blacklist.clone(),
             bot_address: chain.bot_address,
-            router: chain.v2_router(),
+            v2_router: chain.v2_router(),
+            v3_router: chain.v3_router(),
             weth: chain.weth,
             flashloan,
             loan_from: chain.flashloan_pool.unwrap_or(Address::ZERO),
@@ -158,18 +161,25 @@ impl TriangularArb {
         0
     }
 
-    /// Build the on-chain hop params for a path (every hop uses the V2 router).
-    fn path_params(&self, path: &ArbPath, router: Address) -> Vec<PathParam> {
+    /// Build the on-chain hop params for a path, picking the router by each
+    /// hop's pool variant. Returns `None` if a required router is unconfigured.
+    fn path_params(&self, path: &ArbPath) -> Option<Vec<PathParam>> {
         path.hops
             .iter()
             .map(|h| {
                 let pool = self.store.pool(h.pool_idx);
-                let token_out = pool.other_token(h.token_in).unwrap_or(Address::ZERO);
-                PathParam {
+                let token_out = pool.other_token(h.token_in)?;
+                let (variant, router) = match pool.variant {
+                    DexVariant::UniswapV3 => (1u8, self.cfg.v3_router?),
+                    _ => (0u8, self.cfg.v2_router?),
+                };
+                Some(PathParam {
+                    variant,
                     router,
                     token_in: h.token_in,
                     token_out,
-                }
+                    fee: pool.fee,
+                })
             })
             .collect()
     }
@@ -213,17 +223,17 @@ impl TriangularArb {
             "arb opportunity: path #{pi} amount_in={amount_in} profit={profit} base-units (~{est_profit_wei} wei)",
         );
 
-        // Emit an executable action only if we have a deployed bot + router;
-        // otherwise stay in detection-only mode.
-        match (self.cfg.bot_address, self.cfg.router) {
-            (Some(bot_address), Some(router)) => {
-                let path = &self.paths[pi];
+        // Emit an executable action only if we have a deployed bot and the
+        // routers required by this path's hops; otherwise detection-only.
+        let path = &self.paths[pi];
+        match (self.cfg.bot_address, self.path_params(path)) {
+            (Some(bot_address), Some(path_params)) => {
                 vec![Action::Arb(Box::new(ArbOpportunity {
                     bot_address,
                     amount_in,
                     flashloan: self.cfg.flashloan,
                     loan_from: self.cfg.loan_from,
-                    path: self.path_params(path, router),
+                    path: path_params,
                     est_profit_wei,
                     target_block: next_block,
                     gas_estimate: self.cfg.gas_estimate,
