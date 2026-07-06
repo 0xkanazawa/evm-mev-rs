@@ -58,6 +58,43 @@ contract V3ArbBotForkTest is Test {
         assertLt(IERC20(USDC).balanceOf(address(bot)), amountIn);
     }
 
+    /// The Uniswap-V3 `flash()` loan path: borrow USDC from a V3 pool, run a
+    /// (lossy) round-trip, and repay principal + the pool's fee-tier premium.
+    /// A pre-funded buffer covers the round-trip loss; the point is that the
+    /// flash callback fires and the pool is made whole (else the tx reverts).
+    function testV3FlashLoanRepays() public {
+        if (!_hasFork()) return;
+
+        // Flash lender is the USDC/WETH 0.30% pool (USDC = token0). It must NOT
+        // be a pool the path swaps through, else V3's reentrancy lock (LOK)
+        // trips — the hops below route through the 0.05% pool instead.
+        address flashPool = 0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8;
+        uint256 amountIn = 1_000e6;
+        uint256 buffer = 50e6; // covers round-trip fee loss + flash premium
+        deal(USDC, address(bot), buffer);
+
+        uint256 poolUsdcBefore = IERC20(USDC).balanceOf(flashPool);
+
+        // USDC -> WETH -> USDC, both hops on the 0.05% pool: returns to the
+        // borrowed token without touching the flash lender.
+        V3ArbBot.Hop[] memory hops = new V3ArbBot.Hop[](2);
+        hops[0] = V3ArbBot.Hop(1, V3_ROUTER, USDC, WETH, 500);
+        hops[1] = V3ArbBot.Hop(1, V3_ROUTER, WETH, USDC, 500);
+
+        vm.prank(owner);
+        bot.execute(amountIn, 3 /* LOAN_UNIV3 */, flashPool, hops);
+
+        // Pool repaid at least principal + premium (fee0 = 1000e6 * 0.30%).
+        uint256 premium = (amountIn * 3000) / 1_000_000;
+        assertGe(
+            IERC20(USDC).balanceOf(flashPool),
+            poolUsdcBefore + premium,
+            "flash pool must be repaid principal + premium"
+        );
+        // Buffer was drawn down by the round-trip loss + premium.
+        assertLt(IERC20(USDC).balanceOf(address(bot)), buffer);
+    }
+
     /// Non-owner cannot call execute.
     function testOnlyOwnerExecutes() public {
         if (!_hasFork()) return;

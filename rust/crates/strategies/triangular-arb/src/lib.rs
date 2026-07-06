@@ -78,6 +78,7 @@ impl ArbConfig {
         let flashloan = match chain.flashloan_source.as_str() {
             "balancer" => Flashloan::Balancer,
             "univ2" => Flashloan::UniswapV2,
+            "univ3" => Flashloan::UniswapV3,
             _ => Flashloan::None,
         };
         ArbConfig {

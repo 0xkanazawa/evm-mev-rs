@@ -55,8 +55,9 @@ blacklist = ["0x9469603F3Efbcf17e4A5868d81C701BDbD222555"]
   # --- Execution (optional). Without bot_address the bot is detection-only. ---
   # weth = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
   # bot_address = "0x...deployed V3ArbBot..."
-  # flashloan_source = "balancer"
+  # flashloan_source = "balancer"   # "balancer" (0%) | "univ2" (0.30%) | "univ3" (pool fee) | "none"
   # flashloan_pool = "0xBA12222222228d8Ba445958a75a0704d566BF2C8"  # Balancer vault
+  #   (for univ2/univ3 set flashloan_pool to a pair/pool holding the base token)
   # submit_mode = "bundle"   # or "mempool"
 
   # Named builders (flashbots/titan authenticate with SIGNING_KEY) or raw URLs.

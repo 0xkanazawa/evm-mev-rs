@@ -11,8 +11,13 @@ use crate::abi::{executeCall, Hop};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flashloan {
     None = 0,
+    /// Balancer vault flashloan (fee-free).
     Balancer = 1,
+    /// Uniswap V2 pair flash-swap (0.30% premium).
     UniswapV2 = 2,
+    /// Uniswap V3 pool `flash()` (the pool's fee-tier premium; `loan_from` is a
+    /// V3 pool holding the borrowed token).
+    UniswapV3 = 3,
 }
 
 /// One hop of the on-chain swap path.
@@ -121,6 +126,28 @@ mod tests {
         assert_eq!(decoded.hops[0].router, r);
         assert_eq!(decoded.hops[0].tokenIn, ti);
         assert_eq!(decoded.hops[0].fee, U24::from(500u32));
+    }
+
+    #[test]
+    fn loan_type_values_match_contract() {
+        let vault = address!("BA12222222228d8Ba445958a75a0704d566BF2C8");
+        let hop = [PathParam {
+            variant: 0,
+            router: vault,
+            token_in: vault,
+            token_out: vault,
+            fee: 0,
+        }];
+        for (fl, want) in [
+            (Flashloan::None, 0u8),
+            (Flashloan::Balancer, 1),
+            (Flashloan::UniswapV2, 2),
+            (Flashloan::UniswapV3, 3),
+        ] {
+            let data = build_arb_calldata(U256::from(1u64), fl, vault, &hop);
+            let decoded = executeCall::abi_decode(&data).expect("decode");
+            assert_eq!(decoded.loanType, want, "{fl:?}");
+        }
     }
 
     #[test]

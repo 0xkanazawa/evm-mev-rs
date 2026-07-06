@@ -10,10 +10,11 @@ import "./interface/IUniswapV3.sol";
 import "./interface/IBalancer.sol";
 
 /// Multi-hop arbitrage executor supporting mixed Uniswap V2 + V3 hops, with an
-/// optional Balancer or Uniswap-V2 flashloan/flashswap. Successor to
+/// optional flashloan from Balancer (fee-free), a Uniswap-V2 pair flash-swap
+/// (0.30%), or a Uniswap-V3 pool `flash()` (the pool's fee tier). Successor to
 /// V2ArbBot.sol: a typed `Hop[]` ABI replaces the bit-packed calldata so V3's
 /// per-hop fee tier fits cleanly.
-contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee {
+contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee, IUniswapV3FlashCallback {
     using SafeERC20 for IERC20;
 
     uint8 constant V2 = 0;
@@ -22,6 +23,7 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee {
     uint8 constant LOAN_NONE = 0;
     uint8 constant LOAN_BALANCER = 1;
     uint8 constant LOAN_UNIV2 = 2;
+    uint8 constant LOAN_UNIV3 = 3;
 
     address public immutable owner;
     IWETH public immutable mainCurrency;
@@ -93,6 +95,13 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee {
             } else {
                 pool.swap(0, amountIn, address(this), data);
             }
+        } else if (loanType == LOAN_UNIV3) {
+            IUniswapV3PoolActions pool = IUniswapV3PoolActions(loanPool);
+            if (tokenBorrow == pool.token0()) {
+                pool.flash(address(this), amountIn, 0, data);
+            } else {
+                pool.flash(address(this), 0, amountIn, data);
+            }
         }
     }
 
@@ -123,6 +132,19 @@ contract V3ArbBot is IFlashLoanRecipient, IUniswapV2Callee {
         uint256 amountIn = amount0 == 0 ? amount1 : amount0;
         uint256 fee = (amountIn * 3) / 997 + 1;
         IERC20(hops[0].tokenIn).transfer(loanPool, amountIn + fee);
+    }
+
+    /// Uniswap V3 flash callback. Borrows `amountIn` of `hops[0].tokenIn` from
+    /// the V3 pool, runs the path, and repays principal plus the pool's fee-tier
+    /// premium (`fee0`/`fee1`, whichever token was borrowed).
+    function uniswapV3FlashCallback(uint256 fee0, uint256 fee1, bytes calldata data) external override {
+        (uint256 amountIn, address loanPool, Hop[] memory hops) = abi.decode(data, (uint256, address, Hop[]));
+        require(msg.sender == loanPool, "not loanPool");
+        _run(amountIn, hops);
+
+        address tokenBorrow = hops[0].tokenIn;
+        uint256 premium = tokenBorrow == IUniswapV3PoolActions(loanPool).token0() ? fee0 : fee1;
+        IERC20(tokenBorrow).safeTransfer(loanPool, amountIn + premium);
     }
 
     function _run(uint256 amountIn, Hop[] memory hops) internal returns (uint256 amountOut) {
