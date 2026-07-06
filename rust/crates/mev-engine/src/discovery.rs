@@ -87,6 +87,21 @@ pub async fn load_v2_pools(
     Ok(pools)
 }
 
+/// V4 pool discovery (SCAFFOLD, Phase 5). A full implementation scans the
+/// singleton `PoolManager`'s `Initialize(id, currency0, currency1, fee,
+/// tickSpacing, hooks, sqrtPriceX96, tick)` events to collect `poolId`s +
+/// `PoolKey`s (keying pools by [`amm_core::pool::PoolId::Hash`]). Deferred: V4
+/// pricing is REVM-only and the on-chain executor is a skeleton
+/// (`contracts/src/V4ArbExecutor.sol`), so discovery returns nothing for now.
+pub async fn load_v4_pools(
+    _provider: &DynProvider,
+    _pool_manager: Address,
+    _from_block: u64,
+) -> Result<Vec<Pool>> {
+    info!("V4 discovery is a scaffold; skipping (see V4ArbExecutor.sol)");
+    Ok(Vec::new())
+}
+
 /// CSV columns: version,address,variant,token0,token1,decimals0,decimals1,fee.
 fn write_cache(path: &Path, pools: &[Pool]) -> Result<()> {
     if let Some(parent) = path.parent() {
