@@ -467,7 +467,9 @@ impl AmmPool for Pool {
                     }
                 }
             }
-            // Phase 5: V4 priced via REVM only for now.
+            // V4 has no closed-form offline quote (singleton + flash accounting +
+            // hooks). It is priced by the REVM fork oracle instead — see
+            // `mev_engine::v4_quote` (this `None` routes callers there).
             PoolState::V4(_) => None,
         }
     }

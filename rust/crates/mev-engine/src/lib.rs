@@ -21,6 +21,7 @@ pub mod revm_sim;
 pub mod sim;
 pub mod types;
 pub mod utils;
+pub mod v4_quote;
 pub mod curve_fetch;
 pub mod v3_fetch;
 pub mod wrapper_fetch;

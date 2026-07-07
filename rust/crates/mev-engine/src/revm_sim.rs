@@ -78,6 +78,93 @@ pub async fn validate_arb_revm(
     )
 }
 
+/// Execute a read-only `to.call(calldata)` inside a head-forked `CacheDB` and
+/// return its output bytes (errors if it reverts). This is the fork-DB oracle
+/// used to price venues without closed-form math — e.g. the V4 Quoter (see
+/// [`crate::v4_quote`]).
+pub async fn call_view_revm(
+    provider: &DynProvider,
+    to: Address,
+    calldata: Bytes,
+) -> Result<Bytes> {
+    let header = provider
+        .get_block(BlockId::latest())
+        .await?
+        .ok_or_else(|| anyhow!("no latest block"))?
+        .header;
+    let chain_id = provider.get_chain_id().await?;
+    run_call(
+        provider.clone(),
+        to,
+        calldata,
+        header.number,
+        header.timestamp,
+        header.base_fee_per_gas.unwrap_or(0),
+        chain_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_call(
+    provider: DynProvider,
+    to: Address,
+    calldata: Bytes,
+    number: u64,
+    timestamp: u64,
+    basefee: u64,
+    chain_id: u64,
+) -> Result<Bytes> {
+    let alloydb = AlloyDB::new(provider, BlockId::number(number));
+    let wrapped = WrapDatabaseAsync::new(alloydb)
+        .ok_or_else(|| anyhow!("REVM AlloyDB needs a multi-threaded tokio runtime"))?;
+    let mut cache = CacheDB::new(wrapped);
+
+    // Dummy funded caller so gas is payable.
+    let caller = Address::from([0x11u8; 20]);
+    cache.insert_account_info(
+        caller,
+        AccountInfo {
+            balance: U256::from(SIM_BALANCE_WEI),
+            nonce: 0,
+            ..Default::default()
+        },
+    );
+
+    let mut evm = Context::mainnet()
+        .with_db(cache)
+        .modify_cfg_chained(|c| c.chain_id = chain_id)
+        .modify_block_chained(|b| {
+            b.number = U256::from(number);
+            b.timestamp = U256::from(timestamp);
+            b.basefee = basefee;
+        })
+        .build_mainnet();
+
+    let tx = TxEnv::builder()
+        .caller(caller)
+        .kind(TxKind::Call(to))
+        .data(calldata)
+        .value(U256::ZERO)
+        // Under the EIP-7825 per-tx gas cap (2^24); ample for a quoter call.
+        .gas_limit(16_000_000)
+        .gas_price(basefee as u128)
+        .nonce(0)
+        .chain_id(Some(chain_id))
+        .build_fill();
+    let res = evm
+        .transact(tx)
+        .map_err(|e| anyhow!("revm view call: {e:?}"))?
+        .result;
+    if res.is_success() {
+        Ok(res.into_output().unwrap_or_default())
+    } else {
+        Err(anyhow!(
+            "revm view call reverted: 0x{}",
+            hex::encode(res.into_output().unwrap_or_default())
+        ))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sim(
     provider: DynProvider,

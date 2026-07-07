@@ -149,6 +149,29 @@ sol! {
 sol! {
     #[sol(rpc)]
     #[derive(Debug)]
+    interface IV4Quoter {
+        struct PoolKey {
+            address currency0;
+            address currency1;
+            uint24 fee;
+            int24 tickSpacing;
+            address hooks;
+        }
+        struct QuoteExactSingleParams {
+            PoolKey poolKey;
+            bool zeroForOne;
+            uint128 exactAmount;
+            bytes hookData;
+        }
+        function quoteExactInputSingle(QuoteExactSingleParams params)
+            external
+            returns (uint256 amountOut, uint256 gasEstimate);
+    }
+}
+
+sol! {
+    #[sol(rpc)]
+    #[derive(Debug)]
     interface IWstETH {
         function stETH() external view returns (address);
         function stEthPerToken() external view returns (uint256);
