@@ -14,18 +14,11 @@ docs/
 # Dotenv file
 .env
 
-# Pycharm
+# IDE
 .idea/
 
 # Mac
 .DS_Store
-
-# Python
-__pycache__/
-
-# Nodejs
-node_modules/
-package-lock.json
 
 # Cache files (per-chain pool CSVs + incremental-scan high-water sidecars)
 .cached-pools.csv
