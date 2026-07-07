@@ -38,5 +38,6 @@ csv = { workspace = true }
 chrono = { workspace = true }
 rand = { workspace = true }
 itertools = { workspace = true }
-# revm (local fork sim / V3-V4 pricing oracle) + amms (V3 tick math) arrive in
-# Phase 4. Phase 3b pre-submit validation uses node eth_call simulation.
+
+# Local fork simulation (pre-submit bundle validation over a head-forked CacheDB).
+revm = { workspace = true }

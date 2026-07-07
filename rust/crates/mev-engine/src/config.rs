@@ -67,9 +67,13 @@ pub struct ChainConfig {
     /// Balancer vault / UniV2 pair to borrow from.
     #[serde(default)]
     pub flashloan_pool: Option<Address>,
-    /// Run an eth_call pre-submit simulation and drop reverting arbs.
+    /// Run a pre-submit simulation and drop reverting arbs.
     #[serde(default = "default_true")]
     pub validate_submit: bool,
+    /// Simulation backend: "eth_call" (node round-trip) or "revm" (local fork
+    /// via AlloyDB — exact gas + realized profit, foundation for bundle sim).
+    #[serde(default = "default_sim_backend")]
+    pub sim_backend: String,
 
     // --- V3 discovery / seeding (Phase 4). ---
     /// Chain's Uniswap V3 TickLens deployment. Defaults to the mainnet address.
@@ -173,6 +177,9 @@ fn default_v3_word_radius() -> u16 {
 }
 fn default_refresh_blocks() -> u64 {
     300
+}
+fn default_sim_backend() -> String {
+    "eth_call".to_string()
 }
 
 impl ChainConfig {

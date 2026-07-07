@@ -17,6 +17,7 @@ pub mod executors;
 pub mod messages;
 pub mod multi;
 pub mod provider;
+pub mod revm_sim;
 pub mod sim;
 pub mod types;
 pub mod utils;

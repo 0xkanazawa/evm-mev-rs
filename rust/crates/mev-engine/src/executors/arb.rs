@@ -21,6 +21,7 @@ use log::{error, info, warn};
 use crate::builder_client::{bundle_params, send_bundle, Builder};
 use crate::bundler::{build_arb_calldata, profit_aware_fees};
 use crate::messages::Action;
+use crate::revm_sim::validate_arb_revm;
 use crate::sim::{fund_native_override, validate_call};
 use crate::types::Executor;
 
@@ -35,9 +36,26 @@ pub enum SubmitMode {
     Mempool,
     /// Bundle to builders.
     Bundle,
-    /// Simulate (`eth_call` with state overrides) and log the result; never
-    /// sign or broadcast. A safe end-to-end dry run.
+    /// Simulate and log the result; never sign or broadcast. A safe dry run.
     DryRun,
+}
+
+/// Which simulator the pre-submit gate / dry run uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimBackend {
+    /// Node `eth_call` (with a native-balance state override).
+    EthCall,
+    /// Local REVM fork over `AlloyDB` (exact gas + realized profit).
+    Revm,
+}
+
+impl SimBackend {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "revm" => SimBackend::Revm,
+            _ => SimBackend::EthCall,
+        }
+    }
 }
 
 pub struct ArbExecutor {
@@ -52,8 +70,10 @@ pub struct ArbExecutor {
     bid_percentage: u64,
     /// Priority fee (wei) used when profit is unknown.
     default_tip_wei: u128,
-    /// Run an eth_call pre-submit validation and drop reverting arbs.
+    /// Run a pre-submit validation and drop reverting arbs.
     validate: bool,
+    /// Simulator backend for validation / dry run.
+    sim_backend: SimBackend,
     /// Builders to fan out to (bundle mode).
     builders: Vec<Builder>,
     /// Flashbots reputation signer for authenticated builders (flashbots/titan).
@@ -69,6 +89,7 @@ impl ArbExecutor {
         bid_percentage: u64,
         default_tip_wei: u128,
         validate: bool,
+        sim_backend: SimBackend,
         builders: Vec<Builder>,
         bundle_signer: Option<PrivateKeySigner>,
     ) -> Self {
@@ -81,6 +102,7 @@ impl ArbExecutor {
             bid_percentage,
             default_tip_wei,
             validate,
+            sim_backend,
             builders,
             bundle_signer,
         }
@@ -197,35 +219,71 @@ impl Executor<Action> for ArbExecutor {
             .with_max_priority_fee_per_gas(max_priority)
             .with_max_fee_per_gas(max_fee);
 
-        // Simulate when validating or in dry-run mode. Fund the sender's native
-        // balance so the call can't fail for gas; flashloan paths need no other
-        // override (the loan supplies capital). For inventory (LOAN_NONE) paths
-        // on an unfunded bot, add ERC20 balance overrides via `sim::with_erc20_*`.
+        // Simulate when validating or in dry-run mode, via the selected backend.
+        // eth_call funds the sender's native balance via override so the call
+        // can't fail for gas; REVM forks state locally, giving exact gas_used and
+        // realized profit (bot's base-token balance after a flashloan arb). For
+        // inventory (LOAN_NONE) paths on an unfunded bot with eth_call, add ERC20
+        // balance overrides via `sim::with_erc20_*`.
         let dry_run = self.mode == SubmitMode::DryRun;
         if self.validate || dry_run {
-            let overrides = Some(fund_native_override(
-                self.sender,
-                U256::from(SIM_SENDER_BALANCE_WEI),
-            ));
-            let outcome = validate_call(&self.provider, tx.clone(), overrides).await;
+            let (ok, detail) = match self.sim_backend {
+                SimBackend::EthCall => {
+                    let overrides = Some(fund_native_override(
+                        self.sender,
+                        U256::from(SIM_SENDER_BALANCE_WEI),
+                    ));
+                    let outcome = validate_call(&self.provider, tx.clone(), overrides).await;
+                    (outcome.is_ok(), format!("eth_call: {outcome:?}"))
+                }
+                SimBackend::Revm => {
+                    // The borrowed/base token is the first hop's input.
+                    let base_token = opp
+                        .path
+                        .first()
+                        .map(|h| h.token_in)
+                        .unwrap_or(opp.bot_address);
+                    match validate_arb_revm(
+                        &self.provider,
+                        self.sender,
+                        opp.bot_address,
+                        base_token,
+                        calldata.clone(),
+                        opp.gas_estimate,
+                    )
+                    .await
+                    {
+                        Ok(o) if o.success => (
+                            true,
+                            format!("revm ok: gas_used={} profit_base={}", o.gas_used, o.profit_base),
+                        ),
+                        Ok(o) => (
+                            false,
+                            format!("revm revert: {:?} (gas_used={})", o.revert, o.gas_used),
+                        ),
+                        Err(e) => (false, format!("revm sim error: {e}")),
+                    }
+                }
+            };
 
             if dry_run {
-                match &outcome {
-                    o if o.is_ok() => info!(
-                        "[dry-run] arb WOULD execute (no revert): bot={} amount_in={} hops={} flashloan={:?} est_profit={} wei, gas={} tip={} max_fee={} target_block={}",
+                if ok {
+                    info!(
+                        "[dry-run] arb WOULD execute: bot={} amount_in={} hops={} flashloan={:?} est_profit={} wei gas={} tip={} max_fee={} target_block={} | {detail}",
                         opp.bot_address, opp.amount_in, opp.path.len(), opp.flashloan,
                         opp.est_profit_wei, opp.gas_estimate, max_priority, max_fee, opp.target_block,
-                    ),
-                    other => info!(
-                        "[dry-run] arb would REVERT (not sent): {other:?} (bot={} amount_in={} target_block={})",
+                    );
+                } else {
+                    info!(
+                        "[dry-run] arb would REVERT (not sent): {detail} (bot={} amount_in={} target_block={})",
                         opp.bot_address, opp.amount_in, opp.target_block,
-                    ),
+                    );
                 }
                 return Ok(());
             }
 
-            if !outcome.is_ok() {
-                info!("pre-submit sim rejected arb (block {}): {outcome:?}", opp.target_block);
+            if !ok {
+                info!("pre-submit sim rejected arb (block {}): {detail}", opp.target_block);
                 return Ok(());
             }
         }

@@ -17,7 +17,7 @@ use mev_engine::abi::{ICurvePool, IUniswapV2Pair, IUniswapV3Pool};
 use mev_engine::builder_client::parse_builders;
 use mev_engine::collectors::{BlockCollector, LogCollector};
 use mev_engine::config::{ChainConfig, GlobalConfig};
-use mev_engine::executors::{ArbExecutor, SubmitMode};
+use mev_engine::executors::{ArbExecutor, SimBackend, SubmitMode};
 use mev_engine::messages::Event;
 use mev_engine::provider::{signer_http_provider, ws_provider};
 use mev_engine::types::CollectorMap;
@@ -97,6 +97,7 @@ impl ChainWorker {
             chain.bid_percentage,
             default_tip_wei,
             chain.validate_submit,
+            SimBackend::parse(&chain.sim_backend),
             parse_builders(&chain.submission.builders),
             self.bundle_signer.clone(),
         )));

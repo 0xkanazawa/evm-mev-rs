@@ -3,4 +3,4 @@
 
 pub mod arb;
 
-pub use arb::{ArbExecutor, SubmitMode};
+pub use arb::{ArbExecutor, SimBackend, SubmitMode};

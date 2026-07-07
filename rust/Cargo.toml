@@ -31,11 +31,9 @@ alloy-sol-types = "1.6"
 # (the flashbots-signature protocol) instead.
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
-# Local execution simulation for the hot path + pre-submit validation
-revm = "41"
-
-# Alloy-native AMM discovery + V3 tick math (replaces unmaintained cfmms)
-amms = "0.7"
+# Local execution simulation for the hot path + pre-submit validation. AlloyDB
+# forks state lazily from the provider; std only (no c-kzg/secp256k1 needed).
+revm = { version = "41", default-features = false, features = ["std", "alloydb"] }
 
 # Async runtime & streams
 tokio = { version = "1.38", features = ["full"] }
